@@ -351,10 +351,32 @@ describe("port-canon anchors", () => {
 
   it("anchors review-round-cap beside the port's own ceiling statement", async () => {
     expect(await readSkill(WORKFLOW)).toContain(
-      "<!-- canon:review-round-cap v1 -->\n\n" +
+      "<!-- canon:review-round-cap v2 -->\n\n" +
         "**Two review rounds is the ceiling",
     );
   });
+
+  const EARNED: Array<[string, string]> = [
+    ["round two has to be earned", "**Round two must be earned.**"],
+    ["a code-path fix earns round two", "a fix changed a **code path**, as defined below;"],
+    ["a critical earns round two", "round one reported a `critical`;"],
+    ["a security finding earns round two by category or subject", "round one reported a security finding at any severity, by its `category` or by its subject;"],
+    ["a standing escalation earns round two", "a Step 6a or Step 6c escalation is standing;"],
+    ["a report that cannot be judged earns round two", "the report was prose-only, or its `issues[]` was absent or empty"],
+    ["doubt runs round two", "If you cannot tell whether one applies, run round two."],
+    ["without a trigger the task completes on round one", "**With none of them, there is no round two.** Go to Step 8 on round one's report"],
+    ["an unsure path counts as code", "A path that fits none of them, or that you are unsure of, is code."],
+    ["the hooks file counts as code", "So is the hooks file, `.stride_lite.md`, although it is markdown"],
+    ["the loop-back asks whether round two is earned", "**If round two is earned**, re-run Steps 6,"],
+    ["the completion conditions name the third ending", "one of the three sanctioned non-approval termini"],
+    ["a fix with no second review is recorded", "**and any fixed without a second review**, marked as fixed"],
+  ];
+
+  for (const [name, rule] of EARNED) {
+    it(name, async () => {
+      expect(await readSkill(WORKFLOW)).toContain(rule);
+    });
+  }
 
   it("performs the clamp in a step rather than only describing it", async () => {
     // A bound stated only in the Inputs table does not bind the procedure
@@ -448,9 +470,9 @@ describe("port-canon anchors", () => {
     );
   });
 
-  it("admits exactly the two sanctioned non-approval termini at Step 8", async () => {
+  it("admits exactly the three sanctioned non-approval termini at Step 8", async () => {
     expect(await readSkill(WORKFLOW)).toContain(
-      "this step reached one of the two sanctioned non-approval termini above",
+      "this step reached one of the three sanctioned non-approval termini above",
     );
   });
 
