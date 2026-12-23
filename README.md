@@ -234,6 +234,12 @@ overwrites: the resolver suffixes `-2`, `-3` and so on. When the workflow skill
 finishes driving a goal it moves the directory from `PENDING/` to
 `IMPLEMENTED/`, preferring `git mv` so the history follows.
 
+The files follow the Stride goal and task fields, so you can submit them to a
+Stride board yourself later. A task that belongs to a goal already on the board
+also needs `parent_goal` in its create request; "When the task belongs to a goal
+already in Stride" in `skills/stride-opencode-lite-create-task/SKILL.md` has the
+rules.
+
 ## Security model
 
 **Hook commands are arbitrary shell.** Everything in a `.stride_lite.md` section

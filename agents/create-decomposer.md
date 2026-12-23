@@ -37,7 +37,7 @@ If `requirements_text` is empty, lean entirely on the prompt and emit conservati
 
 ### `mode=goal` — multi-task decomposition
 
-Produce a goal-level structure wrapping **1–8 child tasks**. Strict cap: never emit more than 8 tasks per goal. If the work would naturally split into more than 8 tasks, **either** consolidate adjacent fine-grained steps into ~1–3 hour units (preferred) **or** instruct the user (in `decomposition_notes`) that the initiative needs a separate sub-goal — but still emit no more than 8 tasks in this dispatch.
+Produce a goal-level structure wrapping **1–8 child tasks**. Strict cap: never emit more than 8 tasks per goal. If the work would naturally split into more than 8 tasks, **either** consolidate adjacent fine-grained steps into ~1–3 hour units (preferred) **or** instruct the user (in `decomposition_notes`) that the initiative needs a separate goal (a goal cannot contain another goal) — but still emit no more than 8 tasks in this dispatch.
 
 ### `mode=task` — single task
 
@@ -53,7 +53,7 @@ Walk this checklist in order for every multi-task decomposition:
 
 3. **Size each task at ~1–3 hours of agent work.** That sizing corresponds to Stride `"small"` complexity. If a candidate task would exceed 3 hours, split it. Each title follows `[Verb] [What] [Where/Context]` — e.g., `"Add notification_preferences schema and migration"`, not `"Notifications schema"`. The `acceptance_criteria` and `verification_steps` must be specific enough that an implementing agent can complete the task without re-reading the prompt.
 
-4. **Cap at 8 tasks.** Five-to-eight tasks is the target shape for a goal. One-to-four tasks is acceptable when the prompt is genuinely small — do not pad. More than 8 means consolidate or push the excess into a sub-goal recommendation in `decomposition_notes`. **The 8-task cap is a hard rule** — exceeding it produces output the calling skill rejects.
+4. **Cap at 8 tasks.** Five-to-eight tasks is the target shape for a goal. One-to-four tasks is acceptable when the prompt is genuinely small — do not pad. More than 8 means consolidate or recommend a separate goal for the excess in `decomposition_notes`. **The 8-task cap is a hard rule** — exceeding it produces output the calling skill rejects.
 
 5. **Order tasks intentionally.** Emit tasks in the order an implementing agent would naturally claim them — the task that produces the schema migration before the one that consumes it, the parsing helper before the surface skill that calls it. As of v0.4.0 the schema no longer carries a `dependencies` key; ordering is communicated by the task array's order and by prose in `decomposition_notes`. Users who later submit the YAML to a real Stride deployment add `dependencies` back themselves as part of that integration.
 
@@ -111,7 +111,7 @@ For `mode=goal`:
 ```yaml
 kind: goal
 decomposition_notes: |
-  Prose explaining the seams you picked and why; flag any sub-goal recommendations or assumptions made when requirements_text was thin or absent.
+  Prose explaining the seams you picked and why; flag any separate-goal recommendations or assumptions made when requirements_text was thin or absent.
 goal:
   title: "[Verb] [What] [Where]"
   why: "..."
@@ -220,7 +220,7 @@ task:
 | `testing_strategy: "Run mix test"` (string) | `testing_strategy: {unit_tests: [...], integration_tests: [...], manual_tests: [...], edge_cases: [...], coverage_target: "..."}` (flat object) |
 | `security_considerations` omitted entirely | `security_considerations: []` (always present, list of strings; empty allowed) |
 | `integration_points` / `technology_requirements` / `logging_requirements` omitted | same rule — always present as YAML lists; `[]` is the valid empty form |
-| More than 8 child tasks under one goal | Consolidate to ≤8, or note in `decomposition_notes` that a sub-goal is recommended |
+| More than 8 child tasks under one goal | Consolidate to ≤8, or note in `decomposition_notes` that a separate goal is recommended |
 
 ## What you MUST NOT emit
 

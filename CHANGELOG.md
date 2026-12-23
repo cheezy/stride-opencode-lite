@@ -5,6 +5,33 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added — `parent_goal`: add a task to a goal already in Stride (W3321, a port of stride W3313)
+
+A task file written here can be submitted to a Stride board later, by the user or
+a separate tool, and the server can now create that task inside an open goal.
+`skills/stride-opencode-lite-create-task/SKILL.md` states the contract for whoever
+submits it: `task.parent_goal` on `POST /api/tasks` takes the goal's identifier,
+on the token's own board, on a `work` or `defect` create only. The section gives
+the `422` reasons and what to do about each, and says that the assignee is not
+inherited, that `parent_id` is never sent, and that `parent_id` in the response
+shows whether the task joined the goal.
+
+`skills/stride-opencode-lite-create-goal/SKILL.md` says that its directory is
+always a new goal, and that later work for a goal already in Stride is one task
+file each. An existing task still cannot be moved to another goal or deleted
+through the API. The README points to the create-task section.
+
+This plugin still sends nothing. No flag, no template section and no request was
+added. No canon entry changed. `test/skills.test.ts` checks the text.
+
+### Fixed — the decomposer no longer recommends a sub-goal (W3321)
+
+`agents/create-decomposer.md` recommended a "sub-goal" for oversized work in
+four places. A goal cannot contain another goal, and the server refuses one, so
+it now recommends a separate goal.
+
 ## [0.3.1] - 2026-10-01
 
 ### Added — the curl guard named in the list of what this plugin does not do (W2186)

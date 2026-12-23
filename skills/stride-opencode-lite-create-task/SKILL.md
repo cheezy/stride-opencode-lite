@@ -24,7 +24,7 @@ Every step routes through a `lib/` helper or the `create-decomposer` subagent �
 
 ## What this skill does NOT do
 
-- **Never POSTs to the Stride API.** Writes one markdown file to disk and prints a summary.
+- **Never POSTs to the Stride API.** Writes one markdown file to disk and prints a summary. For a task that belongs to a goal already in Stride, see [When the task belongs to a goal already in Stride](#when-the-task-belongs-to-a-goal-already-in-stride).
 - **Never writes to `<output-dir>/<slug>/`** (the goal-flow shape). The single-task output lives at `<output-dir>/tasks/<slug>.md` so it can sit alongside any number of goal directories without colliding.
 - **Never overwrites an existing task file.** `resolve_output_path` suffixes `-2`, `-3`, ... on collision.
 - **Never bypasses the lib/ helpers.** Every step uses its designated helper so behavior is testable in isolation.
@@ -227,6 +227,46 @@ That is the entire output. The skill does not chain into any follow-up.
 - **`--output-dir` is an absolute path** — supported transparently by `resolve_output_path`.
 - **Decomposer output has no fenced `yaml` block** — surface a parser error and stop.
 
+## When the task belongs to a goal already in Stride
+
+This skill sends nothing, so this section is for whoever later submits the written file to a Stride board: the user, or a separate tool the user runs. If the task belongs to a goal that is already on that board, one `POST /api/tasks` creates it inside that goal. The request carries `parent_goal`, the goal's **identifier**, in the `task` object:
+
+```json
+{
+  "agent_name": "<agent name>",
+  "task": {
+    "title": "Add rate limiting to the export endpoint",
+    "type": "work",
+    "parent_goal": "G12"
+  }
+}
+```
+
+(Cut down to show the field. The task still carries every other field from the file.)
+
+- **`parent_goal` is not part of the task file.** Never add a section or a line for it: the template stays identical to `stride-opencode-lite-create-goal`'s.
+- **Send the identifier, never a database id, and never send `parent_id`.** The server looks for the goal only on the board the submitter's token belongs to. It strips a client-sent `parent_id`, logs it as a mass-assignment attempt, and creates the task outside any goal.
+- **The identifier is matched exactly.** `"g12"` and `" G12 "` name no goal. `null` counts as not sent.
+- **The goal must be open:** not archived, not Done, and not waiting for its `after_goal` result.
+- **`work` and `defect` tasks only, one create at a time.** It is refused when creating a goal, because a goal cannot be inside another goal. It is ignored on a task nested under `tasks`, and everywhere in `POST /api/tasks/batch`.
+- **The goal's assignee is not inherited.** The new task starts unassigned.
+- **`dependencies` may name other tasks of the goal, by identifier,** but not the goal itself or a task that waits for the goal. Array indices work only inside a goal create, so send tasks that depend on each other in dependency order and use the identifier each response returns.
+- **The goal follows its leftmost task.** The new task lands in the board's default column unless the request sends `column_id`, so a goal in Doing goes back to Backlog when its new task starts there.
+- **Creation only.** An existing task cannot be moved to another goal through the API (`PATCH /api/tasks/:id` answers `422` when the body names `parent_goal`), and no endpoint deletes a task. A human does both in the board UI. Never create a copy of the task instead.
+
+**A `parent_goal` that cannot be used returns `422` under `errors.parent_goal`, and nothing is created.** Correct the request and send it again. Dropping the field to make the request pass creates the task outside the goal.
+
+| The value | What to do |
+|---|---|
+| Is not a string, or is blank | Send the identifier as a string |
+| Matches no goal on this board, a goal on another board included | Check the identifier and that the token is for the right board |
+| Names a `work` or `defect` task | Send the goal's identifier, not a task's |
+| Names a goal that is archived, Done, or waiting for its `after_goal` result | Choose another open goal, or create a standalone task |
+| Comes with the Done column's `column_id` | Send an earlier column, or leave `column_id` out |
+| Names a goal the task's `dependencies` wait for | Remove that dependency |
+| Comes with `type: "goal"` or nested `tasks` | Leave it out |
+
+**Check `parent_id` in the `201` response.** It holds the goal's database id. A `null` means the server is older than `parent_goal` and ignored it, so the task exists outside the goal. A human can move it in the board UI; do not create it again.
 
 ## Red flags — STOP
 

@@ -119,6 +119,98 @@ describe("the create skills", () => {
   });
 });
 
+describe("parent_goal: adding a task to a goal already in Stride (W3321)", () => {
+  // Every needle is looked for in the section or the bullet, not the file, so a
+  // sentence that drifts elsewhere cannot keep a check green.
+  const HEADING = "When the task belongs to a goal already in Stride";
+
+  const section = async (): Promise<string> => {
+    const source = await readSkill("stride-opencode-lite-create-task");
+    const start = source.indexOf(`\n## ${HEADING}\n`);
+    expect(start).toBeGreaterThan(-1);
+    const end = source.indexOf("\n## ", start + 1);
+    expect(end).toBeGreaterThan(start);
+    return source.slice(start, end);
+  };
+
+  const goalBullet = async (): Promise<string> => {
+    const source = await readSkill("stride-opencode-lite-create-goal");
+    const bullets = source
+      .split("\n")
+      .filter((l) => l.startsWith("- **Never adds tasks to a goal already in Stride.**"));
+    expect(bullets).toHaveLength(1);
+    return bullets[0]!;
+  };
+
+  it.each([
+    ["the example sends the goal's identifier", '"parent_goal": "G12"'],
+    [
+      "a database id and parent_id are never sent",
+      "never a database id, and never send `parent_id`",
+    ],
+    [
+      "the goal is looked for only on the token's board",
+      "only on the board the submitter's token belongs to",
+    ],
+    [
+      "the goal must be open",
+      "not archived, not Done, and not waiting for its `after_goal` result",
+    ],
+    ["the assignee is not inherited", "assignee is not inherited"],
+    [
+      "a refused value creates nothing",
+      "`422` under `errors.parent_goal`, and nothing is created",
+    ],
+    [
+      "a null parent_id in the response is explained",
+      "Check `parent_id` in the `201` response",
+    ],
+    [
+      "an existing task cannot be moved",
+      "existing task cannot be moved to another goal through the API",
+    ],
+    ["no endpoint deletes a task", "no endpoint deletes a task"],
+  ])("create-task says: %s", async (_label, needle) => {
+    expect(await section()).toContain(needle);
+  });
+
+  it("has one table row per refusal reason", async () => {
+    const rows = (await section())
+      .split("\n")
+      .filter((l) => l.startsWith("| ") && !l.startsWith("| The value "));
+
+    expect(rows).toHaveLength(7);
+  });
+
+  it("create-goal sends later work through parent_goal and keeps the limits", async () => {
+    // Both skills state the limits that remain, so neither can be read alone as
+    // saying that a task can be moved or deleted.
+    const bullet = await goalBullet();
+
+    expect(bullet).toContain("submitted with `parent_goal` set to that goal");
+    expect(bullet).toContain("cannot move an existing task to another goal or delete one");
+    expect(bullet).toContain(`"${HEADING}" in \`stride-opencode-lite-create-task\``);
+  });
+
+  it.each(["stride-opencode-lite-create-goal", "stride-opencode-lite-create-task"])(
+    "%s keeps parent_goal out of its templates",
+    async (name) => {
+      // The field is for the submitter. It must never enter the task template.
+      const blocks = [...(await readSkill(name)).matchAll(/^```markdown\n([\s\S]*?)^```$/gm)];
+
+      expect(blocks.length).toBeGreaterThan(0);
+      for (const block of blocks) expect(block[1]).not.toContain("parent_goal");
+    },
+  );
+
+  it("the decomposer recommends no sub-goal", async () => {
+    // A goal cannot contain another goal, and the server refuses one.
+    const agent = await Bun.file(join(repoRoot, "agents/create-decomposer.md")).text();
+
+    expect(agent).not.toMatch(/sub-goal/i);
+  });
+});
+
 describe("the init skill", () => {
   it("refuses to clobber without --force, and tests -L as well as -e", async () => {
     const source = await readSkill("stride-opencode-lite-init");

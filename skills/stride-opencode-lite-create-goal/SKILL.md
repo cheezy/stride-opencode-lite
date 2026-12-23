@@ -27,6 +27,7 @@ Every step uses a `lib/` helper or the `create-decomposer` subagent. The skill i
 ## What this skill does NOT do
 
 - **Never POSTs to the Stride API.** Output is plain markdown on disk. The user (or a follow-up tool) decides whether to land the goal in Stride.
+- **Never adds tasks to a goal already in Stride.** The directory describes a new goal, and submitting it creates one. Work that belongs to a goal already on the board is one `stride-opencode-lite-create-task` file per task, each submitted with `parent_goal` set to that goal's identifier. The rules are in "When the task belongs to a goal already in Stride" in `stride-opencode-lite-create-task`. That works at creation only: the API still cannot move an existing task to another goal or delete one, so a human does both in the board UI.
 - **Never overwrites an existing goal directory.** `resolve_output_path` handles collisions by suffixing `-2`, `-3`, etc.
 - **Never asks the user clarifying questions mid-flow.** The prompt and the requirements directory are the entire input. If they are insufficient, the `create-decomposer` agent makes conservative choices and documents them in `decomposition_notes`.
 - **Never bypasses the lib/ helpers.** Every step routes through the helper it was designed for so that behavior is independently testable.
