@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.4.0] - 2026-12-23
 
 ### Added — `parent_goal`: add a task to a goal already in Stride (W3321, a port of stride W3313)
 
@@ -41,6 +41,12 @@ unchanged. The `review-round-cap` canon anchor moves from v1 to v2.
 `agents/create-decomposer.md` recommended a "sub-goal" for oversized work in
 four places. A goal cannot contain another goal, and the server refuses one, so
 it now recommends a separate goal.
+
+### Fixed — the decomposer cites no version of another plugin
+
+`agents/create-decomposer.md` said that keys left the schema "in v0.4.0" and "in
+v0.5.0". Those are versions of `stride-lite`, which the agent was ported from, not
+of this plugin. The rules are unchanged and now state only what the schema holds.
 
 ## [0.3.1] - 2026-10-01
 
