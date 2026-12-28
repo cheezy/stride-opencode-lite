@@ -2,8 +2,12 @@
   "name": "opencode-stride-lite",
   "version": "0.4.0",
   "description": "Lightweight Stride task lifecycle skills and agents for OpenCode: claiming, completing, creating tasks and goals",
-  "main": "src/index.ts",
-  "module": "src/index.ts",
+  "main": "src/plugin.ts",
+  "module": "src/plugin.ts",
+  "exports": {
+    ".": "./src/plugin.ts",
+    "./server": "./src/plugin.ts"
+  },
   "type": "module",
   "scripts": {
     "test": "bun test",
@@ -35,6 +39,11 @@
   ],
   "peerDependencies": {
     "@opencode-ai/plugin": ">=1.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@opencode-ai/plugin": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@opencode-ai/plugin": "latest",

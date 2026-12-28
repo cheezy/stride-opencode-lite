@@ -106,9 +106,9 @@ equality alone. A near-miss test pins that foreign namespaces route to nothing.
   than failing.
 - **The sections do not run at their moments in a real OpenCode yet.**
   `bun run test:host` works a goal with one task in both versions and notes which
-  section ran when. Its cases for the plugin's loading and for the order of the
-  sections are marked as failing: neither version loads the plugin's default
-  export, and no trigger matches the start of an agent. Whether ordinary
+  section ran when. Both load the plugin and run `after_goal`, but the case for
+  the order of the sections is marked as failing, because no trigger matches the
+  start of an agent. Whether ordinary
   unrelated tool use trips a hook has not been explored in a real session. The
   near-miss suite is an automated stand-in for that: it pins that reads, bash
   writes, wrong basenames, wrong skill names, foreign namespaces and
@@ -125,13 +125,14 @@ equality alone. A near-miss test pins that foreign namespaces route to nothing.
 These are hard rules, not defaults.
 
 - **No Stride API calls.** Nothing here talks to a server, and no code path may
-  add one. A test scans the entry point's source for the forbidden tokens and
-  pins its import list.
+  add one. A test scans the source of every plugin module for the forbidden
+  tokens and pins what the entry module and both parts import.
 - **Reads no credential or auth file.** No `.stride_auth.md`, no token, ever.
 - **Keeps no environment cache and uploads no changed files.** Two things the
   full Stride plugin does that this port deliberately does not.
-- **Reads exactly one file** — the project's `.stride_lite.md` — and runs the
-  commands the user wrote in it, verbatim.
+- **Reads one file for its commands** — the project's `.stride_lite.md` — and
+  runs what the user wrote in it, verbatim. Besides it the plugin reads only the
+  activation marker, and its own `package.json` for its version.
 - **Byte identity is a hard rule**, with its own section below: the two template
   blocks and the three vendored artifacts stay byte-identical to stride-lite's,
   and changing a pinned hash is a cross-port decision. See
@@ -221,7 +222,7 @@ byte-identity promise the fixtures pin. `Copy-Item` only, verified with
 
 | Path | Holds |
 |---|---|
-| `src/` | The TypeScript plugin: the hook parser, the executor, and the entry point |
+| `src/` | The TypeScript plugin: the hook parser, the executor, and one part per OpenCode version. OpenCode loads `plugin.ts`, which must export only the default `{ id, server, setup }`; the shared routing and the OpenCode 1 part are in `index.ts`, the OpenCode 2 part in `v2.ts` |
 | `lib/` | One markdown **spec** per pure helper — normative documentation, not code |
 | `skills/` | Skill definitions |
 | `agents/` | Agent definitions |
@@ -306,21 +307,28 @@ test rather than left to review:
   primitive, and this repository ships the sink.** `routeAfter` in `src/index.ts`
   fires on any `edit`/`write` whose basename is `goal.md` and whose arguments
   carry `## Completion Summary`, then reads `.stride_lite.md` from disk and
-  executes the commands in the matched section. An agent holding write but not
-  bash can therefore write `.stride_lite.md` with arbitrary shell, then write any
-  `goal.md` containing that heading, and the plugin runs it — no bash grant and no
-  human step. The generic sinks are open too: git hooks, `package.json` scripts,
-  and an `opencode.json` granting a future session bash.
+  executes the commands in the matched section. An agent that may write any file
+  but has no bash could therefore write `.stride_lite.md` with arbitrary shell,
+  then write any `goal.md` containing that heading, and the plugin would run it —
+  no bash grant and no human step. The generic sinks would be open too: git hooks,
+  `package.json` scripts, and an `opencode.json` granting a future session bash.
 
-  What is in place: `permission.bash: deny` and `permission.external_directory:
-  deny` on the explorer, and the body scopes `edit`/`write` to the supplied
-  `task_file_path`. **The body scope is prose inside a prompt, not host
-  enforcement**, and the frontmatter has no path-scoped edit permission to
-  express it with. **Still owed:** a `tool.execute.before` guard that rejects an
-  `edit`/`write` from this agent whose resolved path is not the task file, and a
-  narrower `routeAfter` so an arbitrary agent-authored `goal.md` cannot trigger
-  the hook. Both live in `src/index.ts`, not in an agent definition, so they are
-  recorded here rather than fixed under a task that ports agents.
+  What limits the shipped agents: the explorer's and the reviewer's
+  `permission.edit` allows only `*.md`, and denies `goal.md` and every path with a
+  name that starts with a dot. That is one rule for `.stride_lite.md`, in each
+  spelling a Mac takes for the same file (`.STRIDE_LITE.md`, a long s, the ligature
+  of s and t), and for `.opencode/`, whose agent and command files can grant or run
+  a shell. The host test has both agents try these writes in both versions.
+  OpenCode 1.19.6 asks that permission only about a patch's old file name, so the
+  plugin's before handler stops a patch that moves a file onto `.stride_lite.md`;
+  unit tests cover that, not the host test.
+
+  **Still open:** in OpenCode 1 a patch may move a markdown file onto any other
+  name, such as `package.json`, `opencode.json` or a git hook, and so lead to a
+  shell. In both versions the limit to the one supplied `task_file_path` is prose,
+  so either agent may edit another markdown file, such as this one. An agent that
+  is not this plugin's has the limits its own definition gives it. The README's
+  security model says so.
 - **`task-reviewer`'s `bash` is the only DIRECT execution path in the agent
   layer.** It is bounded twice over. In the body, by an explicit prohibition list
   with a closed allow list — "read-only git" is not a safe class, because
@@ -511,16 +519,12 @@ command. Both stages have negative controls, in-script and in the wrapper.
   `stride-opencode-lite-task-explorer` / `-task-reviewer`. This port ships the
   explorer and reviewer as **agents**, dispatched by `@mention` — and a mention
   emits no `tool.execute.*` event, so those two sections never fire and the Step 3
-  and Step 6 dispatches run unhooked. `after_goal` does not depend on them, but it
-  does not run in a real OpenCode either until OpenCode loads the plugin. Two thin
+  and Step 6 dispatches run unhooked. `after_goal` does not depend on them, and
+  runs in both versions. Two thin
   activation skills, or a marker-gated trigger in `src/index.ts`, would close it;
   the workflow-port task deliberately shipped neither rather than widen into the
   wiring's contract. The workflow skill states the dormancy in its own hook
   contract, and never records those hooks as having run.
-- **The workflow skill writes no activation marker.** stride-lite writes one
-  because its hook script reads it; this plugin's hook layer reads none, so a
-  marker here would be state nothing consults and every claim attached to it
-  would be false. A marker gate belongs in `src/index.ts` if it is wanted.
 - **Two Bash-scope hardenings in the workflow skill**, both making it agree with a
   control this repo already ships: its entries are stated as exact invocations
   rather than prefixes (so `git -c`, `-C`, `--exec-path` and `--config-env` are

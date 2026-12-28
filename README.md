@@ -31,16 +31,37 @@ each step without the other fails silently in its own way.
 
 ### Step 1 — register the plugin
 
-In your project's `opencode.json`, or `~/.config/opencode/opencode.json` for
-every project:
+Name it in your project's `opencode.json`, or in
+`~/.config/opencode/opencode.json` for every project. The key depends on your
+OpenCode version, and OpenCode 1 ignores the key of OpenCode 2.
+
+**OpenCode 1** (tested with 1.19.6), `plugin`:
 
 ```json
 { "plugin": ["github:cheezy/stride-opencode-lite"] }
 ```
 
-Or clone it into `.opencode/plugins/stride-opencode-lite/` (project) or
-`~/.config/opencode/plugins/stride-opencode-lite/` (global). This is what makes
-the hook layer run. It does not make any skill exist.
+**OpenCode 2** (tested with 2.6.7), `plugins`:
+
+```json
+{ "plugins": ["github:cheezy/stride-opencode-lite"] }
+```
+
+This is what makes the hook layer run. It does not make any skill exist.
+OpenCode installs the plugin at its next start and keeps its own copy under
+`~/.cache/opencode/`, which it may not refresh when a new release is out: see
+[Updating the plugin](#updating-the-plugin).
+
+**From a clone instead.** Clone the repository anywhere and name the clone's
+folder by its absolute path, under the same key as above:
+
+```json
+{ "plugins": ["file:///home/you/stride-opencode-lite"] }
+```
+
+Name the folder, not a file in it. The file OpenCode then loads is
+`src/plugin.ts`, which `package.json` names. OpenCode 1 also accepts the path of
+that file, and OpenCode 2 skips it.
 
 ### Step 2 — put the artifacts on disk
 
@@ -90,6 +111,46 @@ Windows, and not under Windows PowerShell 5.1. Windows-specific behaviour —
 `$env:USERPROFILE` resolution, backslash paths, the 260-character path limit,
 and execution policy — is therefore **unverified**. `install.sh` is the
 installer with real mileage.
+
+### Check that the hooks are loaded
+
+Restart OpenCode in the project. OpenCode 2 keeps a background server, so run
+`opencode service restart` first. Then ask the agent to run this command, on its
+own:
+
+```bash
+printenv STRIDE_OPENCODE_LITE_HOOKS_ACTIVE
+```
+
+It prints the plugin's version when OpenCode loaded the hooks (or `unknown`, when
+the plugin cannot read its own version), and nothing when it did not. It works
+only inside OpenCode, not in a terminal of your own. It does not say whether a
+section will run: that also needs a workflow to be driving the session.
+
+The variable is this plugin's own. The full plugin, stride-opencode, sets another
+one, so with both installed each answers for itself.
+
+### Updating the plugin
+
+**The earlier releases load in neither OpenCode 1.19.6 nor OpenCode 2.6.7,** so
+none of their hook sections ran there, and they never set the variable above. If
+the check prints nothing, OpenCode may still use its copy of one of them:
+
+1. **Remove OpenCode's copy**, and it installs the current one at its next start:
+   - OpenCode 1: `rm -rf ~/.cache/opencode/packages/github:cheezy/stride-opencode-lite*`
+   - OpenCode 2: `rm -rf ~/.cache/opencode/npm/git-stride-opencode-lite-*`
+
+   For a clone, run `git pull` in it instead.
+2. **Check the entry in your settings**: the key for your version, and for a clone
+   its folder. OpenCode 1 does not load a clone that only lies in
+   `.opencode/plugins/`, so name it in the settings.
+3. **Copy the skills, agents and commands again** from the same version, as in
+   Step 2 with `--force`. OpenCode never updates those files.
+4. **Restart OpenCode and run the check above.**
+
+Name the plugin once. If your project's settings and your own name it in two ways,
+such as a clone and the GitHub address, only one of the two copies runs a section,
+and it may not be the one you mean.
 
 ## Where the artifacts go
 
@@ -250,6 +311,20 @@ will run. This is the same trust model as a `Makefile` or a git hook — and it
 means you should read `.stride_lite.md` before running the workflow in a
 repository you did not write.
 
+**Whoever may edit that file may run commands.** The explorer and the reviewer
+may edit markdown files only, and neither a `goal.md` nor anything whose name or
+folder starts with a dot. That covers `.stride_lite.md` and the folders OpenCode
+reads its own agents and commands from. So give `--output-dir` a folder without a
+leading dot. Two gaps remain. Both agents can still change your other markdown
+files, such as an `AGENTS.md`, which later sessions read as instructions. And
+OpenCode 1.19.6 does not check the new name of a file that a patch moves. This
+plugin checks it for `.stride_lite.md` only, so in OpenCode 1 a patch can still
+replace a `package.json`, an `opencode.json` or a git hook, and so lead to
+commands being run.
+
+An agent of your own that may edit files but not run a shell can reach one
+through `.stride_lite.md` or `.opencode/`. Deny it both, if you count on that limit.
+
 **The activation marker is not a security control.** The workflow writes
 `.stride-opencode-lite/.orchestrator_active` while it is driving a goal, and the
 hook layer reads it to decide whether a section may run. It is *coordination,
@@ -307,9 +382,8 @@ two plugins can tell **deliberate scope from oversight** without diffing them.
   on the activation of skills by those names, but the explorer and reviewer ship
   here as *agents* dispatched by `@mention`, and a mention emits no
   `tool.execute.*` event. So those two sections do not fire on this build.
-  `after_goal` does not depend on them, but in a real OpenCode it does not run
-  either until OpenCode loads the plugin, which neither version does yet. This is
-  the largest functional gap in the release.
+  `after_goal` does not depend on them, and runs in both versions. This is the
+  largest functional gap in the release.
 - **No `hooks/` directory.** stride-lite executes sections from a shell script
   driven by Claude Code's `hooks.json`. That mechanism has no OpenCode
   equivalent, so the logic was rewritten in `src/` against the plugin API. A
@@ -333,8 +407,8 @@ section of [AGENTS.md](AGENTS.md), which is the authority.
 ## Requirements
 
 - [Bun](https://bun.sh)
-- `@opencode-ai/plugin` >= 1.0.0 (a peer dependency — this plugin has no runtime
-  dependencies of its own)
+- OpenCode 1 or OpenCode 2. This plugin has no runtime dependencies of its own:
+  `@opencode-ai/plugin` is an optional peer dependency that gives only types
 - `pwsh` is optional, and only for running the `install.ps1` tests; without it
   they report a stated skip rather than passing
 
@@ -354,7 +428,7 @@ OpenCode finds those files, loads the plugin or lets its agents do their work.
 `bun run test:host` can. It installs the plugin with `install.sh` into temporary
 projects and home folders, starts OpenCode 1.19.6 and OpenCode 2.6.7, and works
 the commands and a made-up goal with a scripted model on 127.0.0.1. It takes
-about 40 seconds once the downloads are there, and it is not part of `bun test`.
+about 50 seconds once the downloads are there, and it is not part of `bun test`.
 
 - **It needs** Bun, git, curl, bash, zsh and ps, with unzip and lsof on macOS or
   tar on Linux.

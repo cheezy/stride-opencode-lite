@@ -11,6 +11,15 @@ tools:
   edit: true
   write: true
 permission:
+  edit:
+    "*": deny
+    "*.md": allow
+    # Nothing whose name or folder starts with a dot: .stride_lite.md, and the
+    # folders OpenCode reads agents, commands and skills from.
+    ".*": deny
+    "*/.*": deny
+    "goal.md": deny
+    "*/goal.md": deny
   webfetch: deny
   external_directory: deny
   bash:

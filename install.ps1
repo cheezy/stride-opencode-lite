@@ -46,7 +46,8 @@ install.ps1 — install stride-opencode-lite's skills, agents, commands and lib
 This is STEP 2 of a two-step install. Step 1 is registering the plugin in
 opencode.json:
 
-    { "plugin": ["github:cheezy/stride-opencode-lite"] }
+    { "plugin": ["github:cheezy/stride-opencode-lite"] }     (OpenCode 1)
+    { "plugins": ["github:cheezy/stride-opencode-lite"] }    (OpenCode 2)
 
 Neither step works without the other. Step 1 alone gives you hooks and no
 skills; step 2 alone gives you skills and no hooks.
@@ -283,7 +284,8 @@ if (-not $registered) {
   [Console]::Error.WriteLine("see registers this plugin, so no hook section will ever fire. That is step 1")
   [Console]::Error.WriteLine("of the two-step install:")
   [Console]::Error.WriteLine("")
-  [Console]::Error.WriteLine('    { "plugin": ["github:cheezy/stride-opencode-lite"] }')
+  [Console]::Error.WriteLine('    { "plugin": ["github:cheezy/stride-opencode-lite"] }     (OpenCode 1)')
+  [Console]::Error.WriteLine('    { "plugins": ["github:cheezy/stride-opencode-lite"] }    (OpenCode 2)')
   [Console]::Error.WriteLine("")
   [Console]::Error.WriteLine("See README.md. (If you registered it elsewhere, ignore this.)")
 }

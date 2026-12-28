@@ -23,8 +23,8 @@ describe("package.json", () => {
     const pkg = await readJson("package.json");
 
     expect(pkg.name).toBe("opencode-stride-lite");
-    expect(pkg.main).toBe("src/index.ts");
-    expect(pkg.module).toBe("src/index.ts");
+    expect(pkg.main).toBe("src/plugin.ts");
+    expect(pkg.module).toBe("src/plugin.ts");
     expect(pkg.type).toBe("module");
   });
 

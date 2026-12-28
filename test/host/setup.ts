@@ -173,8 +173,8 @@ export function childEnv(folders: Folders, proxyUrl: string, shell: string): Rec
 }
 
 /** OpenCode's configuration: the plugin by a file:// address, under `plugin` in V1 and `plugins` in V2, and the local model. */
-export function hostConfig(host: Host, modelUrl: string, pluginDir: string): Record<string, unknown> {
-  const plugins = [pathToFileURL(pluginDir).href];
+export function hostConfig(host: Host, modelUrl: string, pluginDirs: string[]): Record<string, unknown> {
+  const plugins = pluginDirs.map((dir) => pathToFileURL(dir).href);
   // A context this large is never compacted, which would drop the command's text.
   const models = { fake: { name: "Fake", limit: { context: 1_000_000, output: 4000 } } };
   const settings = { baseURL: modelUrl, apiKey: "none" };

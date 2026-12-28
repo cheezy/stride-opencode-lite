@@ -37,7 +37,8 @@ install.sh — install stride-opencode-lite's skills, agents, commands and lib
 This is STEP 2 of a two-step install. Step 1 is registering the plugin in
 opencode.json:
 
-    { "plugin": ["github:cheezy/stride-opencode-lite"] }
+    { "plugin": ["github:cheezy/stride-opencode-lite"] }     (OpenCode 1)
+    { "plugins": ["github:cheezy/stride-opencode-lite"] }    (OpenCode 2)
 
 Neither step works without the other. Step 1 alone gives you hooks and no
 skills; step 2 alone gives you skills and no hooks.
@@ -306,7 +307,9 @@ done
 if [ "$REGISTERED" -eq 0 ]; then
   printf '\ninstall.sh: NOTE — the artifacts are installed, but no opencode.json I can\n' >&2
   printf 'see registers this plugin, so no hook section will ever fire. That is step 1\n' >&2
-  printf 'of the two-step install:\n\n    { "plugin": ["github:cheezy/stride-opencode-lite"] }\n\n' >&2
+  printf 'of the two-step install:\n\n' >&2
+  printf '    { "plugin": ["github:cheezy/stride-opencode-lite"] }     (OpenCode 1)\n' >&2
+  printf '    { "plugins": ["github:cheezy/stride-opencode-lite"] }    (OpenCode 2)\n\n' >&2
   printf 'See README.md. (If you registered it elsewhere, ignore this.)\n' >&2
 fi
 

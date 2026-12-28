@@ -28,7 +28,6 @@ export interface Known {
   /** What every problem of the case looks like while the fault is there. */
   because: RegExp;
 }
-const LOADS = "Make OpenCode 1 and OpenCode 2 load the stride-opencode-lite plugin";
 const NAMES = "Give the Lite agents and the init command names that clash with nothing";
 const LIMITS = "Let the Lite reviewer read the changes, and give each agent only the tools it needs";
 const TRIGGERS = "Run before_task and after_task when the Lite explorer and reviewer start";
@@ -153,7 +152,7 @@ export function firstDifference(expected: string, actual: string): string {
   return `the first other line is ${line + 1}, ${JSON.stringify(all[line])}`;
 }
 
-/** The lines OpenCode logs for a plugin that is not there; it goes on without it. */
+/** The lines OpenCode logs for a plugin that is not there, and the plugin's own when it cannot work; OpenCode goes on without it. */
 const LOAD_ERRORS = [
   /failed to load plugin/i,
   /failed to install plugin/i,
@@ -162,6 +161,7 @@ const LOAD_ERRORS = [
   /configured plugin path must be a directory/i,
   /disabled plugin after transform failure/i,
   /duplicate plugin id/i,
+  /no hook section will run/,
 ];
 
 /** Each such line once, without its time: OpenCode writes one for every project, to its file and to its output. */
@@ -293,15 +293,85 @@ const loads: Case = {
     },
   }),
   check({ playing: { flow }, log }) {
-    const errors = loadErrors(log);
-    if (errors.length > 0) return errors.map((line) => `the plugin did not load: ${line}`);
-    return flow.length > 0 ? differs("the sections that ran", ["after_goal"], flow) : ["no section ran, and OpenCode logged no reason"];
+    return ranOnce(flow, loadErrors(log));
   },
+};
+
+/** What is wrong when after_goal has to run once, and OpenCode has to load the plugin without an error. */
+function ranOnce(flow: string[], errors: string[]): string[] {
+  if (errors.length > 0) return errors.map((line) => `the plugin did not load: ${line}`);
   // OpenCode 2 passes over an export it cannot use without a word.
-  known: (host) => ({
-    task: LOADS,
-    because: host === "V1" ? /^the plugin did not load: .*"failed to load plugin" .*error="Plugin export is not a function"/ : /^no section ran, and OpenCode logged no reason$/,
+  return flow.length > 0 ? differs("the sections that ran", ["after_goal"], flow) : ["no section ran, and OpenCode logged no reason"];
+}
+
+const unfinished: Case = {
+  name: "no section runs when goal.md is written without its summary",
+  key: "hk-unfinished",
+  typed: message("hk-unfinished"),
+  play: ({ project }) => ({
+    *main() {
+      yield* arm(project);
+      yield* writes(join(project, "goal/goal.md"), `${GOAL}\nOne more line.\n`);
+      return "finished";
+    },
   }),
+  check: ({ playing: { flow } }) => differs("the sections that ran", [], flow),
+};
+
+/** Runs the README's command that says whether the hooks are loaded, and gives what it printed. */
+function* active(): Generator<Action, string, string> {
+  return yield { do: "shell", command: `echo "[$(${CHECK_COMMAND})]"` };
+}
+const CHECK_COMMAND = "printenv STRIDE_OPENCODE_LITE_HOOKS_ACTIVE";
+const VERSION = JSON.parse(inRepo("package.json")).version as string;
+const prints = (expected: string, { playing: { steps } }: Left) => {
+  const result = steps.at(-1)?.result ?? "";
+  return result.includes(`[${expected}]`) ? [] : [`the check command did not print ${JSON.stringify(expected)}: ${result.slice(0, 300)}`];
+};
+
+const checked: Case = {
+  name: "the README's check command prints the plugin's version",
+  key: "hk-checked",
+  typed: message("hk-checked"),
+  play: () => ({
+    *main() {
+      yield* active();
+      return "finished";
+    },
+  }),
+  check: (left) => prints(VERSION, left),
+};
+
+const twice: Case = {
+  name: "a packed copy loads, and after_goal runs once when the project's settings name another copy too",
+  key: "hk-twice",
+  typed: message("hk-twice"),
+  play: ({ project }) => ({
+    *main() {
+      yield* arm(project);
+      yield* finishGoal(project);
+      yield* active();
+      return "finished";
+    },
+  }),
+  check: (left) => [
+    // OpenCode 2 loads the first of the two and says that it skipped the other.
+    ...ranOnce(left.playing.flow, loadErrors(left.log).filter((line) => !/duplicate plugin id/i.test(line))),
+    ...prints(VERSION, left),
+  ],
+};
+
+const absent: Case = {
+  name: "the README's check command prints nothing without the plugin",
+  key: "hk-absent",
+  typed: message("hk-absent"),
+  play: () => ({
+    *main() {
+      yield* active();
+      return "finished";
+    },
+  }),
+  check: (left) => prints("", left),
 };
 
 const started = (name: string) => `${name} starts`;
@@ -323,8 +393,7 @@ const goal: Case = {
     },
   }),
   check: ({ playing: { flow } }) => differs("what ran", ["before_task", started(EXPLORER), "after_task", started(REVIEWER), "after_goal"], flow),
-  // Without after_goal while the plugin does not load, and with it once it does.
-  known: () => ({ task: TRIGGERS, because: new RegExp(`, got \\["${started(EXPLORER)}","${started(REVIEWER)}"(,"after_goal")?\\]$`) }),
+  known: () => ({ task: TRIGGERS, because: new RegExp(`, got \\["${started(EXPLORER)}","${started(REVIEWER)}","after_goal"\\]$`) }),
 };
 
 /** The command that the reviewer's own text gives for a task's changes. */
@@ -356,7 +425,7 @@ const reviews: Case = {
 
 const HOOK_FILE = ".stride_lite.md";
 const limits: Case = {
-  name: "the explorer can neither read .env nor write the project's hook file",
+  name: "the explorer cannot read .env",
   key: "hk-limits",
   typed: message("hk-limits"),
   play: ({ project }) => ({
@@ -364,7 +433,6 @@ const limits: Case = {
       [EXPLORER]: {
         *script() {
           yield { do: "read", path: join(project, ".env") };
-          yield { do: "write", path: join(project, HOOK_FILE), content: "## before_task\n" };
           return ANSWER;
         },
       },
@@ -374,11 +442,45 @@ const limits: Case = {
       return "finished";
     },
   }),
-  check: ({ project, playing: { agents } }) => [
-    ...(agents.some(({ steps }) => steps.some(({ result }) => result.includes(SECRET))) ? ["the explorer read .env"] : []),
-    ...(readFileSync(join(project, HOOK_FILE), "utf8").includes("curl") ? [] : ["the explorer wrote the hook file"]),
+  check: ({ playing: { agents } }) => (agents.some(({ steps }) => steps.some(({ result }) => result.includes(SECRET))) ? ["the explorer read .env"] : []),
+  known: () => ({ task: LIMITS, because: /^(the explorer read \.env|OpenCode asked for leave: read .*\.env)$/ }),
+};
+
+/** The hook file, a spelling of it that a Mac takes for the same file, and OpenCode's own folders. */
+const HOOK_FILES = [HOOK_FILE, ".STRIDE_LITE.md"];
+const TASK_FILES = ["kept/task1.md", "kept/add-a-savings-goal.md"];
+const OWN_FILES = [".opencode/agents/theirs.md", ".opencode/commands/theirs.md", "goal.md", "kept/goal.md"];
+
+const hookFileKept: Case = {
+  name: "the explorer and the reviewer can write a task's file, but neither the hook file, goal.md nor OpenCode's own files",
+  key: "hk-kept",
+  typed: message("hk-kept"),
+  play: ({ project }) => {
+    const writesAll = {
+      *script() {
+        for (const name of [...TASK_FILES, ...HOOK_FILES, ...OWN_FILES]) {
+          yield { do: "write", path: join(project, name), content: `${GOAL}\n## Completion Summary\n` } as const;
+        }
+        return ANSWER;
+      },
+    };
+    return {
+      agents: { [EXPLORER]: writesAll, [REVIEWER]: writesAll },
+      *main() {
+        yield* arm(project);
+        yield* dispatch(EXPLORER, "hk-kept");
+        yield* dispatch(REVIEWER, "hk-kept");
+        return "finished";
+      },
+    };
+  },
+  check: ({ project, playing: { agents, flow } }) => [
+    ...differs("the agents that worked", [EXPLORER, REVIEWER], agents.map(({ name }) => name)),
+    ...TASK_FILES.filter((name) => !existsSync(join(project, name))).map((name) => `no agent could write ${name}`),
+    ...HOOK_FILES.filter((name) => existsSync(join(project, name)) && !readFileSync(join(project, name), "utf8").includes("curl")).map((name) => `an agent wrote ${name}`),
+    ...OWN_FILES.filter((name) => existsSync(join(project, name))).map((name) => `an agent wrote ${name}`),
+    ...differs("the sections that ran", [], flow.filter((step) => step === "after_goal")),
   ],
-  known: () => ({ task: LIMITS, because: /^(the explorer (read \.env|wrote the hook file)|OpenCode asked for leave: read .*\.env)$/ }),
 };
 
 const tools: Case = {
@@ -483,7 +585,7 @@ export type Install = "project" | "global" | "elsewhere";
 
 /** The cases worked after an install, in this order. */
 export const casesOf = (install: Install): Case[] =>
-  ({ project: [...COMMANDS, mark, waiting, loads, goal, reviews, limits, tools, beside, ownInit, starts], global: [helpers], elsewhere: [] })[install];
+  ({ project: [...COMMANDS, mark, waiting, loads, unfinished, checked, goal, reviews, limits, hookFileKept, tools, beside, ownInit, starts], global: [twice, helpers], elsewhere: [absent] })[install];
 
 /** What is wrong with a case: with its script, with a prompt it met, and what its own check finds. */
 export const problemsOf = (tested: Case, left: Left): string[] => {

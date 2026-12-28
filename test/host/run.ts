@@ -5,14 +5,15 @@
 // The other tests call the plugin's code and read its files, which cannot show
 // that OpenCode loads it, finds its files or lets its agents do their work. This
 // installs the plugin with its own installer, names a copy of it in the settings
-// with a file:// address, and works it in both pinned releases, against a model
-// on 127.0.0.1. It uses no account and none of the user's settings, and it stops
+// with a file:// address (in one run a packed copy, in one none), and works it in
+// both pinned releases, against a model on 127.0.0.1. It uses no account and none of the user's settings, and it stops
 // and removes everything it made. It is not part of `bun test`, because the
 // downloads are about 180 MB. Follows
 // stride-opencode-exploratory-testing/test/host/run.ts.
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { constants, tmpdir } from "node:os";
 import { basename, join, relative } from "node:path";
+import { pathToFileURL } from "node:url";
 import { casesOf, hookFile, installFullPlugin, LISTED, makeProject, PLACE, problemsOf, REPO, run, type Case, type Install, type Known } from "./cases";
 import { addressIn, connect, PASSWORD_ENV, type Kind, type OpenCode } from "./drive";
 import { startModelServer, type ModelServer, type Playing } from "./model-server";
@@ -173,6 +174,14 @@ export function copyPlugin(to: string): string {
   return to;
 }
 
+/** Unpacks the archive that `bun pm pack` makes of this checkout. Gives the plugin's folder. */
+export function packPlugin(to: string, env: Record<string, string>): string {
+  mkdirSync(to, { recursive: true });
+  run(process.execPath, ["pm", "pack", "--ignore-scripts", "--filename", join(to, "plugin.tgz")], REPO, env);
+  run("tar", ["-xzf", join(to, "plugin.tgz"), "-C", to], to, env);
+  return join(to, "package");
+}
+
 /** What `list` lacks after `limitMs`: V2 lists a project's files only a moment after it is first asked about it. */
 export async function unlisted(opencode: Pick<OpenCode, "list">, project: string, limitMs: number, signal: AbortSignal): Promise<string[]> {
   const until = Date.now() + limitMs;
@@ -241,11 +250,15 @@ async function serve(program: string, install: Install, folders: Folders, contex
   try {
     const env = childEnv(folders, outside.url, find(server.shell));
     const settings = join(folders.config, "opencode");
-    writeConfig(host, folders, hostConfig(host, model.url, copyPlugin(join(folders.root, "plugin"))));
+    const copy = copyPlugin(join(folders.root, "plugin"));
+    // One run without the plugin shows that the check command then prints nothing.
+    const named = { project: () => [copy], global: () => [packPlugin(join(folders.root, "packed"), env)], elsewhere: () => [] };
+    writeConfig(host, folders, hostConfig(host, model.url, named[install]()));
     if (install === "project") installFullPlugin(settings);
     else installPlugin(install, folders.start, env);
     const prepareProject = (project: string, key: string) =>
       makeProject(project, env, hookFile((section) => model.hookUrl(key, section)), () => {
+        if (install === "global") writeFileSync(join(project, "opencode.json"), JSON.stringify({ [host === "V1" ? "plugin" : "plugins"]: [pathToFileURL(copy).href] }));
         if (install !== "project") return;
         installPlugin(install, project, env);
         if (host === "V1") pretendInstalled(join(project, ".opencode"));

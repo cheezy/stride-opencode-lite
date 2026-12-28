@@ -337,14 +337,14 @@ describe("routeAfter", () => {
 });
 
 describe("plugin handlers", () => {
-  it("exports exactly the two expected hook keys, spelled correctly", async () => {
+  it("exports exactly the expected hook keys, spelled correctly", async () => {
     // The SDK's Plugin type does NOT reject a mistyped hook key (verified: a
     // "tool.execute.befor" typo still compiles), so the spelling is pinned
     // here instead. A typo would otherwise produce a plugin that loads
     // cleanly and silently never fires.
     const hooks = await loadPlugin(await scratchDir());
 
-    expect(Object.keys(hooks).sort()).toEqual(["tool.execute.after", "tool.execute.before"]);
+    expect(Object.keys(hooks).sort()).toEqual(["dispose", "shell.env", "tool.execute.after", "tool.execute.before"]);
     expect(typeof hooks["tool.execute.before"]).toBe("function");
     expect(typeof hooks["tool.execute.after"]).toBe("function");
   });
@@ -543,7 +543,7 @@ describe("no API, cache or credential surface", () => {
 
   // Criterion 7 says "anywhere in the plugin", so every shipped module is
   // scanned, not just the entry point.
-  const pluginModules = ["index.ts", "parser.ts", "hook-exec.ts", "gate.ts"];
+  const pluginModules = ["plugin.ts", "index.ts", "v2.ts", "hooks-active.ts", "parser.ts", "hook-exec.ts", "gate.ts"];
 
   for (const moduleName of pluginModules) {
     it(`${moduleName} contains none of the forbidden tokens`, async () => {
@@ -566,17 +566,19 @@ describe("no API, cache or credential surface", () => {
     }
   });
 
-  it("the entry point imports only the permitted modules", async () => {
-    const source = await Bun.file(new URL("./index.ts", import.meta.url).pathname).text();
-    const imports = [...source.matchAll(/from "([^"]+)"/g)].map((m) => m[1]);
+  it("the entry module and both parts import only the permitted modules", async () => {
+    const permitted = {
+      "plugin.ts": ["./index", "./v2"],
+      "index.ts": ["./gate", "./hook-exec", "./hooks-active", "./parser", "@opencode-ai/plugin", "node:path"],
+      "v2.ts": ["./hooks-active", "./index"],
+      "hooks-active.ts": ["node:fs"],
+    };
+    for (const [moduleName, modules] of Object.entries(permitted)) {
+      const source = await Bun.file(new URL(`./${moduleName}`, import.meta.url).pathname).text();
+      const imports = [...source.matchAll(/from "([^"]+)"/g)].map((m) => m[1]);
 
-    expect([...new Set(imports)].sort()).toEqual([
-      "./gate",
-      "./hook-exec",
-      "./parser",
-      "@opencode-ai/plugin",
-      "node:path",
-    ]);
+      expect([...new Set(imports)].sort()).toEqual(modules);
+    }
   });
 });
 

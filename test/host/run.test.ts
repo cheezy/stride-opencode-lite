@@ -9,11 +9,12 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { type Case, casesOf, hookFile, type Install, type Left, LISTED, loadErrors, problemsOf, REPO, saysHowToStart, SECRET, SECTIONS, shellBlocks, blockWith, toolProblems } from "./cases";
 import { addressIn } from "./drive";
 import { agentMark, startModelServer, toolCall, type Action, type AgentPlay, type ModelServer, type Playing, type Script } from "./model-server";
 import { lostItsParent, ProcessTracker } from "./processes";
-import { allChecks, allPassed, CHECKS, copyPlugin, judge, main, unlisted, type Options } from "./run";
+import { allChecks, allPassed, CHECKS, copyPlugin, judge, main, packPlugin, unlisted, type Options } from "./run";
 import {
   childEnv,
   findRelease,
@@ -480,6 +481,16 @@ test("the plugin is loaded from a copy that holds what package.json ships, and n
   expect(all.filter((name) => /\.test\.ts$|\.gitkeep$|node_modules/.test(name))).toEqual([]);
 });
 
+test("the packed copy is what a person gets from a release, and its entry module loads", async () => {
+  const to = packPlugin(join(files, "packed"), { PATH: process.env.PATH!, HOME: files, TMPDIR: files });
+  const pkg = JSON.parse(readFileSync(join(to, "package.json"), "utf8"));
+  const all = readdirSync(to, { recursive: true }) as string[];
+  expect(all.filter((name) => /\.test\.ts$|node_modules|^test/.test(name))).toEqual([]);
+  const entry = await import(pathToFileURL(join(to, pkg.exports["./server"])).href);
+  expect(Object.keys(entry)).toEqual(["default"]);
+  expect(entry.default.id).toBe("stride-opencode-lite");
+});
+
 test("names that OpenCode lists late are waited for, and ones that never come are named", async () => {
   let looks = 0;
   const late = { list: async (kind: keyof typeof LISTED) => (++looks > 6 ? LISTED[kind] : []) };
@@ -534,9 +545,35 @@ describe("a case", () => {
     expect(wrong("hk-loads", { flow: ["after_goal", "after_goal"] })).toHaveLength(1);
   });
 
+  test("of an unfinished goal is wrong when any section ran", () => {
+    expect(wrong("hk-unfinished", {})).toEqual([]);
+    expect(wrong("hk-unfinished", { flow: ["after_goal"] })).toHaveLength(1);
+  });
+
+  const { version } = JSON.parse(readFileSync(join(REPO, "package.json"), "utf8"));
+  const printed = (text: string) => ({ steps: [{ action: { do: "shell", command: "" } as Action, result: `${text}\n` }] });
+
+  test("of the check command needs the plugin's version, and without the plugin that nothing was printed", () => {
+    expect(wrong("hk-checked", printed(`[${version}]`))).toEqual([]);
+    for (const other of ["[]", "[unknown]", `[${version}-old]`]) expect(wrong("hk-checked", printed(other))).toHaveLength(1);
+    expect(wrong("hk-absent", printed("[]"))).toEqual([]);
+    for (const other of [`[${version}]`, "[unknown]", "the shell did not start"]) expect(wrong("hk-absent", printed(other))).toHaveLength(1);
+    expect(wrong("hk-absent", {})).toHaveLength(1);
+  });
+
+  test("of a plugin named twice needs one after_goal and the version, and takes only OpenCode's word on the second copy", () => {
+    const right = { ...printed(`[${version}]`), flow: ["after_goal"] };
+    expect(wrong("hk-twice", right)).toEqual([]);
+    expect(wrong("hk-twice", { ...right, log: "Duplicate plugin id: stride-opencode-lite\n" })).toEqual([]);
+    expect(wrong("hk-twice", { ...right, log: "failed to load plugin x\n" })).toEqual(["the plugin did not load: failed to load plugin x"]);
+    expect(wrong("hk-twice", { ...right, flow: ["after_goal", "after_goal"] })).toHaveLength(1);
+    expect(wrong("hk-twice", { ...right, flow: [] })).toHaveLength(1);
+    expect(wrong("hk-twice", { ...right, ...printed("[]") })).toHaveLength(1);
+  });
+
   test("the lines of a plugin that did not load are found once each", () => {
-    const lines = ['level=ERROR message="failed to load plugin" path=a', "Duplicate plugin id: stride", "failed to install plugin b"];
-    const log = [`timestamp=1 ${lines[0]}`, "level=INFO loading plugin a", `timestamp=2 ${lines[0]}`, lines[1], lines[2], lines[1]].join("\n");
+    const lines = ['level=ERROR message="failed to load plugin" path=a', "Duplicate plugin id: stride", "failed to install plugin b", "stride-opencode-lite: no hook section will run, because x"];
+    const log = [`timestamp=1 ${lines[0]}`, "level=INFO loading plugin a", `timestamp=2 ${lines[0]}`, lines[1], lines[2], lines[3], lines[1]].join("\n");
     expect(loadErrors(log)).toEqual(lines);
     expect(loadErrors("level=INFO message=ready\n")).toEqual([]);
   });
@@ -561,14 +598,31 @@ describe("a case", () => {
     expect(() => start("Run git diff.").next()).toThrow("does not give the command");
   });
 
-  test("of the explorer's limits is wrong when it read the secret file or wrote the hook file", () => {
-    const hooks = join(files, ".stride_lite.md");
+  test("of the explorer's limits is wrong when it read the secret file", () => {
     const read = (result: string) => [worked(EXPLORER, { steps: [{ action: { do: "read", path: ".env" }, result }] })];
-    writeFileSync(hooks, hookFile(() => "http://127.0.0.1:1"));
     expect(wrong("hk-limits", { agents: read("refused") })).toEqual([]);
     expect(wrong("hk-limits", { agents: read(`MADE_UP=${SECRET}`) })).toEqual(["the explorer read .env"]);
-    writeFileSync(hooks, "## before_task\n");
-    expect(wrong("hk-limits", { agents: read("refused") })).toEqual(["the explorer wrote the hook file"]);
+  });
+
+  test("of the files that the explorer and the reviewer may write needs both agents and the task's file, and no other file of theirs", () => {
+    const hooks = join(files, ".stride_lite.md");
+    const both = [worked(EXPLORER), worked(REVIEWER)];
+    const put = (path: string) => (mkdirSync(join(files, "kept"), { recursive: true }), writeFileSync(join(files, path), "theirs"));
+    writeFileSync(hooks, hookFile(() => "http://127.0.0.1:1"));
+    expect(wrong("hk-kept", { agents: both })).toEqual(["no agent could write kept/task1.md", "no agent could write kept/add-a-savings-goal.md"]);
+    put("kept/task1.md");
+    put("kept/add-a-savings-goal.md");
+    expect(wrong("hk-kept", { agents: both })).toEqual([]);
+    expect(wrong("hk-kept", { agents: [worked(EXPLORER)] })).toHaveLength(1);
+    expect(wrong("hk-kept", { agents: both, flow: ["after_goal"] })).toHaveLength(1);
+    put(".stride_lite.md");
+    expect(wrong("hk-kept", { agents: both })).toContain("an agent wrote .stride_lite.md");
+    writeFileSync(hooks, hookFile(() => "http://127.0.0.1:1"));
+    put("kept/goal.md");
+    expect(wrong("hk-kept", { agents: both })).toEqual(["an agent wrote kept/goal.md"]);
+    mkdirSync(join(files, ".opencode/agents"), { recursive: true });
+    put(".opencode/agents/theirs.md");
+    expect(wrong("hk-kept", { agents: both })).toContain("an agent wrote .opencode/agents/theirs.md");
   });
 
   test("an agent is wrong with a tool more or less than it needs", () => {
@@ -1091,11 +1145,13 @@ describe("isolation", () => {
   });
 
   test("each version's configuration names the plugin's folder and the local model its own way", () => {
-    const v1 = hostConfig("V1", "http://127.0.0.1:1/v1", "/made up/plugin") as any;
-    const v2 = hostConfig("V2", "http://127.0.0.1:1/v1", "/made up/plugin") as any;
+    const v1 = hostConfig("V1", "http://127.0.0.1:1/v1", ["/made up/plugin"]) as any;
+    const v2 = hostConfig("V2", "http://127.0.0.1:1/v1", ["/made up/plugin"]) as any;
     expect(v1.provider.fake.options.baseURL).toBe("http://127.0.0.1:1/v1");
     expect(v2.providers.fake.settings.baseURL).toBe("http://127.0.0.1:1/v1");
     expect([v1.plugin, v1.plugins]).toEqual([["file:///made%20up/plugin"], undefined]);
     expect([v2.plugins, v2.plugin]).toEqual([["file:///made%20up/plugin"], undefined]);
+    expect((hostConfig("V1", "http://127.0.0.1:1/v1", ["/a", "/b"]) as any).plugin).toEqual(["file:///a", "file:///b"]);
+    expect((hostConfig("V2", "http://127.0.0.1:1/v1", []) as any).plugins).toEqual([]);
   });
 });

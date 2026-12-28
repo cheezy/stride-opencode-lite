@@ -1,5 +1,8 @@
 /**
- * stride-opencode-lite — OpenCode plugin entry point.
+ * stride-opencode-lite — the routing both OpenCode versions share, and the
+ * OpenCode 1 part. ./v2 is the OpenCode 2 part, and ./plugin is the module that
+ * OpenCode loads. The events below have OpenCode 1's names; OpenCode 2 calls
+ * them `execute.before` and `execute.after`.
  *
  * Wires the three `.stride_lite.md` sections to OpenCode tool events:
  *
@@ -15,17 +18,19 @@
  * advisory section lives there.
  *
  * This plugin performs no API detection, keeps no environment cache, and reads
- * no credential or auth file. It reads one file — the project's
- * `.stride_lite.md` — and runs the commands the user wrote in it.
+ * no credential or auth file. It reads the project's `.stride_lite.md`, runs the
+ * commands the user wrote in it, and reads nothing else but the activation
+ * marker and its own package.json, for its version.
  */
 
-import { basename } from "node:path";
+import { basename, resolve } from "node:path";
 
 import type { Plugin } from "@opencode-ai/plugin";
 
 import { gateHookExecution } from "./gate";
 import { parseStrideLiteFile, type HookName } from "./parser";
 import { executeHookCommands, hookExitCode, type HookResult } from "./hook-exec";
+import { HOOKS_ACTIVE_ENV, hooksActiveValue } from "./hooks-active";
 
 /**
  * Plugin namespaces whose prefix may be stripped from a skill name.
@@ -266,21 +271,63 @@ async function runSection(
 }
 
 /**
- * The OpenCode plugin.
- *
- * `directory` is preferred over `worktree` so the config is read from the
- * project the session is actually working in.
+ * Whether a patch moves a file onto the hook file. OpenCode 1 asks its edit
+ * permission only about the old name (seen in 1.19.6), so an agent that may not
+ * edit the hook file could still replace it, and so choose what a section runs.
+ * A Mac also takes `.STRIDE_LITE.md` and a few other spellings for that file.
+ * The path is resolved first, as OpenCode does: `.stride_lite.md/.` is that file.
  */
-export const StrideOpenCodeLitePlugin: Plugin = async (input) => {
-  const projectDir = input?.directory ?? input?.worktree ?? process.cwd();
+function movesOntoHookFile(input: unknown, output?: unknown): boolean {
+  const tool = extractToolName(input);
+  if (tool !== "apply_patch" && tool !== "patch") return false;
+  const patch = asString(extractToolArgs(input, output)?.patchText) ?? "";
+  return [...patch.matchAll(/^\s*\*\*\* Move to:([^\n]*)/gm)].some(
+    ([, path]) => basename(resolve("/", path.trim())).normalize("NFKC").toLowerCase() === CONFIG_FILENAME,
+  );
+}
+
+/** What each version's part calls with the tool calls it sees. */
+export interface Handlers {
+  /** Before a tool call. Throws when a blocking section failed, which stops the call. */
+  before(input: unknown, output?: unknown): Promise<void>;
+  /** After a tool call that succeeded. Never throws. */
+  after(input: unknown, output?: unknown): Promise<void>;
+  /** This copy of the plugin is gone. */
+  unload(): void;
+}
+
+/**
+ * The copies of the plugin that are loaded for each folder, the newest last.
+ *
+ * OpenCode 1 loads the plugin twice when the project's settings and the
+ * person's name it in two ways, such as a clone and the GitHub address, and a
+ * section would then run twice. Two copies share no module, so the list is on
+ * the global object.
+ */
+const COPIES = Symbol.for("stride-opencode-lite.copies");
+
+const copiesFor = (projectDir: string): object[] => {
+  const holder = globalThis as { [COPIES]?: Map<string, object[]> };
+  const all = (holder[COPIES] ??= new Map());
+  if (!all.has(projectDir)) all.set(projectDir, []);
+  return all.get(projectDir)!;
+};
+
+/** The handlers for one project folder. Only the newest copy of the plugin runs a section. */
+export function createHandlers(projectDir: string): Handlers {
+  const copies = copiesFor(projectDir);
+  const self = {};
+  copies.push(self);
+  const isNewest = () => copies.at(-1) === self;
 
   return {
-    "tool.execute.before": async (
-      hookInput: unknown,
-      hookOutput?: unknown,
-    ): Promise<void> => {
+    async before(hookInput, hookOutput) {
+      if (movesOntoHookFile(hookInput, hookOutput)) {
+        throw new Error(`stride-opencode-lite: a patch may not move a file onto ${CONFIG_FILENAME}. Edit that file itself.`);
+      }
+
       const decision = routeBefore(hookInput, hookOutput);
-      if (!decision) return;
+      if (!decision || !isNewest()) return;
 
       // The gate runs only once a trigger has matched, and it FAILS OPEN: with
       // no marker, a stale one, or an unreadable one, no section runs and this
@@ -306,12 +353,9 @@ export const StrideOpenCodeLitePlugin: Plugin = async (input) => {
       }
     },
 
-    "tool.execute.after": async (
-      hookInput: unknown,
-      hookOutput?: unknown,
-    ): Promise<void> => {
+    async after(hookInput, hookOutput) {
       const decision = routeAfter(hookInput, hookOutput);
-      if (!decision) return;
+      if (!decision || !isNewest()) return;
 
       const gate = gateHookExecution({ projectDir });
       if (gate.decision === "skip") {
@@ -342,7 +386,31 @@ export const StrideOpenCodeLitePlugin: Plugin = async (input) => {
         );
       }
     },
+
+    unload() {
+      const at = copies.indexOf(self);
+      if (at >= 0) copies.splice(at, 1);
+    },
+  };
+}
+
+/**
+ * The OpenCode 1 part.
+ *
+ * `directory` is preferred over `worktree` so the config is read from the
+ * project the session is actually working in.
+ */
+export const StrideOpenCodeLitePlugin: Plugin = async (input) => {
+  const { before, after, unload } = createHandlers(input?.directory ?? input?.worktree ?? process.cwd());
+  // Read once: a copy updated on disk is not the one that is running.
+  const active = hooksActiveValue();
+
+  return {
+    "tool.execute.before": before,
+    "tool.execute.after": after,
+    "shell.env": async (_input, output) => {
+      output.env[HOOKS_ACTIVE_ENV] = active;
+    },
+    dispose: async () => unload(),
   };
 };
-
-export default StrideOpenCodeLitePlugin;

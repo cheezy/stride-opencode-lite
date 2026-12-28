@@ -21,6 +21,12 @@ import { join } from "node:path";
 
 const repoRoot = new URL("..", import.meta.url).pathname;
 const scratch: string[] = [];
+/** What each OpenCode version needs in its settings, as both installers print it. */
+const REGISTRATION = [
+  '{ "plugin": ["github:cheezy/stride-opencode-lite"] }     (OpenCode 1)',
+  '{ "plugins": ["github:cheezy/stride-opencode-lite"] }    (OpenCode 2)',
+];
+
 const pwshPresent = ["/opt/homebrew/bin/pwsh", "/usr/local/bin/pwsh", "/usr/bin/pwsh"].some(existsSync);
 
 afterAll(async () => {
@@ -224,6 +230,11 @@ describe("install.sh", () => {
     expect(stdout).toContain("not a git checkout");
   });
 
+  it("--help names the settings key of both OpenCode versions", async () => {
+    const { stdout } = await run(await stagedSource(), { args: ["--help"] });
+    for (const line of REGISTRATION) expect(stdout).toContain(line);
+  });
+
   it("warns when the plugin is not registered, and not when it is", async () => {
     // The other half of the two-step trap: artifacts on disk with no plugin
     // registration means no hook section ever fires.
@@ -231,6 +242,7 @@ describe("install.sh", () => {
     const without = await run(src);
     expect(without.exitCode).toBe(0);
     expect(without.stderr).toContain("no opencode.json I can");
+    for (const line of REGISTRATION) expect(without.stderr).toContain(line);
 
     const cwd = await tmp("registered");
     await writeFile(
@@ -362,6 +374,15 @@ describe("install.sh", () => {
 const PWSH_TIMEOUT_MS = 30_000;
 
 describe.skipIf(!pwshPresent)("install.ps1 under pwsh", () => {
+  it("names the settings key of both OpenCode versions, in its help and when the plugin is not registered", async () => {
+    const src = await stagedSource();
+    const [help, install] = await Promise.all([run(src, { ps: true, args: ["-Help"] }), run(src, { ps: true })]);
+    for (const line of REGISTRATION) {
+      expect(help.stdout).toContain(line);
+      expect(install.stderr).toContain(line);
+    }
+  });
+
   it("installs the identical path set that install.sh does", async () => {
     // The assertion that stops install.ps1 rotting. Without it the PowerShell
     // script is shipped, never run, and free to diverge silently.

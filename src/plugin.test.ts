@@ -1,0 +1,322 @@
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { MARKER_DIR, MARKER_FILE } from "./gate";
+import { HOOKS_ACTIVE_ENV, hooksActiveValue } from "./hooks-active";
+import { BEFORE_TASK_SKILL, COMPLETION_HEADING, CONFIG_FILENAME } from "./index";
+import * as entry from "./plugin";
+import { setup, type V2Context } from "./v2";
+
+const REPO = new URL("..", import.meta.url).pathname;
+const pkg = JSON.parse(readFileSync(join(REPO, "package.json"), "utf8"));
+const root = mkdtempSync(join(tmpdir(), "lite-plugin-test-"));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+const FRESH = () => JSON.stringify({ session_id: "test", started_at: new Date().toISOString(), pid: 1 });
+
+/** A project whose sections write their name into ran.txt. */
+function project(name: string, { marker = FRESH(), before = "echo before_task >> ran.txt" }: { marker?: string | null; before?: string } = {}) {
+  const dir = join(root, name);
+  mkdirSync(join(dir, MARKER_DIR), { recursive: true });
+  const section = (title: string, command: string) => `## ${title}\n\n\`\`\`bash\n${command}\n\`\`\`\n`;
+  writeFileSync(join(dir, CONFIG_FILENAME), section("before_task", before) + section("after_goal", "echo after_goal >> ran.txt"));
+  if (marker !== null) writeFileSync(join(dir, MARKER_DIR, MARKER_FILE), marker);
+  return dir;
+}
+const ran = (dir: string) => (existsSync(join(dir, "ran.txt")) ? readFileSync(join(dir, "ran.txt"), "utf8").trim().split("\n") : []);
+
+/** One tool call as a version hands it to its part, and the plugin's end in that version. */
+interface Loaded {
+  before(tool: string, args: unknown): Promise<void>;
+  after(tool: string, args: unknown): Promise<void>;
+  env(): Promise<Record<string, string>>;
+  unload(): Promise<void>;
+}
+
+async function loadV1(directory: string): Promise<Loaded> {
+  const hooks = (await entry.default.server({ directory } as never)) as any;
+  const facts = (tool: string) => ({ tool, sessionID: "s", callID: "c" });
+  return {
+    before: (tool, args) => hooks["tool.execute.before"](facts(tool), { args }),
+    after: (tool, args) => hooks["tool.execute.after"]({ ...facts(tool), args }, { title: "", output: "", metadata: {} }),
+    async env() {
+      const output = { env: {} };
+      await hooks["shell.env"]({ cwd: directory }, output);
+      return output.env;
+    },
+    unload: () => hooks.dispose(),
+  };
+}
+
+/** A stand-in for OpenCode 2 that keeps the hooks it is given. */
+function hostV2(directory: string) {
+  const hooks: Record<string, (event: any) => unknown> = {};
+  const hook = async (name: string, run: (event: any) => unknown) => void (hooks[name] = run);
+  return { hooks, ctx: { location: { directory }, tool: { hook }, shell: { hook } } as unknown as V2Context };
+}
+
+async function loadV2(directory: string): Promise<Loaded> {
+  const { hooks, ctx } = hostV2(directory);
+  const unload = await entry.default.setup(ctx);
+  const facts = (tool: string, input: unknown) => ({ tool, input, sessionID: "s", id: "c" });
+  return {
+    before: async (tool, args) => void (await hooks["execute.before"](facts(tool, args))),
+    after: async (tool, args) => void (await hooks["execute.after"]({ ...facts(tool, args), status: "completed" })),
+    async env() {
+      const event = { env: {} };
+      await hooks["create.before"](event);
+      return event.env;
+    },
+    unload: async () => unload(),
+  };
+}
+
+const PARTS = { V1: loadV1, V2: loadV2 };
+const VERSIONS = ["V1", "V2"] as const;
+const PATH_KEY = { V1: "filePath", V2: "path" };
+const goal = (version: "V1" | "V2", dir: string) => ({ [PATH_KEY[version]]: join(dir, "goal/goal.md"), content: `# Goal\n\n${COMPLETION_HEADING}\n` });
+
+/** What `work` wrote to the error stream. */
+async function errorsOf(work: () => Promise<unknown>): Promise<string> {
+  let text = "";
+  const spy = spyOn(process.stderr, "write").mockImplementation((chunk) => ((text += chunk), true));
+  try {
+    await work();
+  } finally {
+    spy.mockRestore();
+  }
+  return text;
+}
+
+describe("the module OpenCode loads", () => {
+  test("the module package.json names has one export, an object with an id, a server function and a setup function", () => {
+    expect(Object.keys(entry)).toEqual(["default"]);
+    const { id, server, setup } = entry.default;
+    expect(id).toBe("stride-opencode-lite");
+    expect([typeof server, typeof setup]).toEqual(["function", "function"]);
+  });
+
+  test("package.json's main and its exports name that file and it exists in the packed files", () => {
+    expect([pkg.main, pkg.module]).toEqual(["src/plugin.ts", "src/plugin.ts"]);
+    expect(pkg.exports).toEqual({ ".": "./src/plugin.ts", "./server": "./src/plugin.ts" });
+    const { stdout, exitCode } = Bun.spawnSync([process.execPath, "pm", "pack", "--dry-run", "--ignore-scripts"], { cwd: REPO });
+    expect(exitCode).toBe(0);
+    const packed = stdout.toString().split("\n").map((line) => line.trim().split(/\s+/).at(-1));
+    for (const name of ["plugin", "index", "v2", "hooks-active", "gate", "hook-exec", "parser"]) expect(packed).toContain(`src/${name}.ts`);
+    expect(packed.filter((name) => name?.endsWith(".test.ts"))).toEqual([]);
+  });
+
+  test("a package that names OpenCode's types does not make a person install them", () => {
+    for (const name of Object.keys(pkg.peerDependencies)) expect(pkg.peerDependenciesMeta[name]).toEqual({ optional: true });
+    expect(pkg.dependencies).toBeUndefined();
+  });
+});
+
+describe("both parts", () => {
+  test("the OpenCode 1 part and the OpenCode 2 part pass the same tool name and arguments to the shared routing", async () => {
+    for (const version of VERSIONS) {
+      const dir = project(`same-${version}`);
+      const plugin = await PARTS[version](dir);
+      await plugin.before("skill", { name: BEFORE_TASK_SKILL });
+      expect(ran(dir)).toEqual(["before_task"]);
+      await plugin.before("grep", { name: BEFORE_TASK_SKILL });
+      await plugin.before("skill", { name: "another-skill" });
+      await plugin.after("write", goal(version, dir));
+      await plugin.after("read", goal(version, dir));
+      await plugin.after("write", { ...goal(version, dir), content: "# Goal\n" });
+      expect(ran(dir)).toEqual(["before_task", "after_goal"]);
+    }
+  });
+
+  test("a blocking section that fails stops the call in both", async () => {
+    for (const version of VERSIONS) {
+      const dir = project(`stops-${version}`, { before: "echo no; false" });
+      const plugin = await PARTS[version](dir);
+      await expect(plugin.before("skill", { name: BEFORE_TASK_SKILL })).rejects.toThrow('"hook":"before_task"');
+    }
+  });
+
+  test("a patch that moves a file onto the hook file is stopped in both, in each spelling that is the same file on a Mac", async () => {
+    const patch = (to: string) => `*** Begin Patch\n*** Update File: notes.md\n${to}\n@@\n-a\n+b\n*** End Patch`;
+    for (const version of VERSIONS) {
+      const dir = project(`moves-${version}`, { marker: null });
+      const plugin = await PARTS[version](dir);
+      for (const tool of ["apply_patch", "patch"]) {
+        const call = (to: string) => plugin.before(tool, { patchText: patch(to) });
+        for (const path of [CONFIG_FILENAME, join(dir, CONFIG_FILENAME), `docs/../${CONFIG_FILENAME}`, `${CONFIG_FILENAME}/.`, `${CONFIG_FILENAME}//.`, `${CONFIG_FILENAME}/x/..`, `${join(dir, CONFIG_FILENAME)}/.`, ".STRIDE_LITE.md", ".\u017ftride_lite.md", ".\ufb06ride_lite.md", `${CONFIG_FILENAME}\r`]) {
+          await expect(call(`*** Move to: ${path}`)).rejects.toThrow("may not move a file onto .stride_lite.md");
+        }
+        await call("*** Move to: other.md");
+        await call(`*** Move to: ${CONFIG_FILENAME}/other.md`);
+        await call(`+*** Move to: ${CONFIG_FILENAME}`);
+        await call("");
+        for (const args of [undefined, null, {}, { patchText: 7 }]) await plugin.before(tool, args);
+      }
+      await plugin.before("write", { content: patch(`*** Move to: ${CONFIG_FILENAME}`) });
+    }
+  });
+
+  test("a tool call with no arguments, with null arguments and with arguments that are not an object runs no section and throws nothing", async () => {
+    for (const version of VERSIONS) {
+      const dir = project(`odd-${version}`);
+      const plugin = await PARTS[version](dir);
+      for (const args of [undefined, null, "goal.md", 7, true, [], [null], {}]) {
+        for (const tool of ["skill", "write", "edit", ""]) {
+          await plugin.before(tool, args);
+          await plugin.after(tool, args);
+        }
+      }
+      expect(ran(dir)).toEqual([]);
+    }
+  });
+
+  test("a marker that is missing, older than four hours or not valid JSON runs no section in either part", async () => {
+    const old = JSON.stringify({ started_at: new Date(Date.now() - 4 * 3_600_000 - 1000).toISOString() });
+    const markers = { missing: [null, "no activation marker"], old: [old, "is stale"], broken: ["{", "is not valid JSON"] } as const;
+    for (const version of VERSIONS) {
+      for (const [name, [marker, reason]] of Object.entries(markers)) {
+        const dir = project(`${name}-${version}`, { marker });
+        const plugin = await PARTS[version](dir);
+        const said = await errorsOf(async () => {
+          await plugin.before("skill", { name: BEFORE_TASK_SKILL });
+          await plugin.after("write", goal(version, dir));
+        });
+        expect(ran(dir)).toEqual([]);
+        expect(said.split(reason)).toHaveLength(3);
+      }
+    }
+  });
+
+  test("the plugin named twice for one folder runs each section once, from the copy that is still loaded", async () => {
+    for (const version of VERSIONS) {
+      const dir = project(`twice-${version}`);
+      const other = project(`other-${version}`);
+      const [first, second, elsewhere] = [await PARTS[version](dir), await PARTS[version](dir), await PARTS[version](other)];
+      const call = async () => {
+        for (const copy of [first, second]) await copy.before("skill", { name: BEFORE_TASK_SKILL });
+        for (const copy of [first, second]) await copy.after("write", goal(version, dir));
+      };
+      await call();
+      expect(ran(dir)).toEqual(["before_task", "after_goal"]);
+      await elsewhere.before("skill", { name: BEFORE_TASK_SKILL });
+      expect(ran(other)).toEqual(["before_task"]);
+      await second.unload();
+      await second.unload();
+      await first.before("skill", { name: BEFORE_TASK_SKILL });
+      expect(ran(dir)).toEqual(["before_task", "after_goal", "before_task"]);
+      await first.unload();
+      await elsewhere.unload();
+    }
+  });
+});
+
+describe("the README", () => {
+  const readme = readFileSync(join(REPO, "README.md"), "utf8");
+
+  test("tells users of both versions what to put in their settings, and names the entry file for a clone", () => {
+    const settings = [...readme.matchAll(/```json\n(.*?)\n```/gs)].map(([, block]) => JSON.parse(block));
+    const github = ["github:cheezy/stride-opencode-lite"];
+    expect(settings.slice(0, 2)).toEqual([{ plugin: github }, { plugins: github }]);
+    expect(settings[2].plugins[0]).toMatch(/^file:\/\/\/.*\/stride-opencode-lite$/);
+    expect(readme).toContain(`The file OpenCode then loads is\n\`${pkg.main}\`, which \`package.json\` names.`);
+  });
+
+  test("gives the one command that says whether the hooks are loaded", () => {
+    expect(readme).toContain(`\`\`\`bash\nprintenv ${HOOKS_ACTIVE_ENV}\n\`\`\``);
+  });
+
+  test("says that OpenCode keeps its own copy, and its removal commands match only this plugin's", () => {
+    expect(readme).toContain("which it may not refresh");
+    const home = join(root, "home");
+    const cache = (name: string) => join(home, ".cache/opencode", name);
+    const own = ["packages/github:cheezy/stride-opencode-lite", "packages/github:cheezy/stride-opencode-lite#v1.0.0", "npm/git-stride-opencode-lite-130805ebf99b"].map(cache);
+    const others = ["packages/github:cheezy/stride-opencode", "npm/git-stride-opencode-130805ebf99b", "npm/git-stride-opencode-ideation-130805ebf99b"].map(cache);
+    for (const dir of [...own, ...others]) mkdirSync(dir, { recursive: true });
+    const commands = [...readme.matchAll(/- OpenCode [12]: `(rm -rf [^`]+)`/g)].map(([, command]) => command);
+    expect(commands).toHaveLength(2);
+    // They run in a real shell, so nothing else may ever stand there.
+    for (const command of commands) expect(command).toMatch(/^rm -rf ~\/\.cache\/opencode\/(?!.*\.\.)[\w.:\/-]+\*$/);
+    for (const command of commands) Bun.spawnSync(["sh", "-c", command], { env: { HOME: home, PATH: process.env.PATH } });
+    expect(own.filter(existsSync)).toEqual([]);
+    expect(others.filter(existsSync)).toEqual(others);
+  });
+});
+
+describe("the check command's variable", () => {
+  test("holds the plugin's version in the shell commands of both versions", async () => {
+    for (const version of VERSIONS) expect(await (await PARTS[version](project(`env-${version}`))).env()).toEqual({ [HOOKS_ACTIVE_ENV]: pkg.version });
+  });
+
+  test("is the plugin's own, so stride-opencode beside it neither answers for it nor shares its id", () => {
+    expect(HOOKS_ACTIVE_ENV).toBe("STRIDE_OPENCODE_LITE_HOOKS_ACTIVE");
+    expect(HOOKS_ACTIVE_ENV).not.toBe("STRIDE_HOOKS_ACTIVE");
+    expect(entry.default.id).not.toBe("stride");
+  });
+
+  test("is unknown, and never empty or a text of another kind, when package.json gives no version", () => {
+    const value = (text: string) => hooksActiveValue(() => text);
+    expect(value('{"version":"1.2.3"}')).toBe("1.2.3");
+    expect(value('{"version":"1.2.3-rc.1"}')).toBe("1.2.3-rc.1");
+    for (const text of ["", "{", "null", "{}", '{"version":""}', '{"version":7}', '{"version":"/home/you"}', '{"version":"1.2.3\\nx"}']) expect(value(text)).toBe("unknown");
+    expect(hooksActiveValue(() => { throw new Error("no file"); })).toBe("unknown");
+  });
+});
+
+describe("the OpenCode 2 part", () => {
+  test("setup called with a host that lacks a hook the plugin needs throws nothing and says so once on the error stream", async () => {
+    const lacks: Record<string, (ctx: any) => void> = {
+      "no location": (ctx) => delete ctx.location,
+      "no folder": (ctx) => delete ctx.location.directory,
+      "no tool hooks": (ctx) => delete ctx.tool,
+      "no shell hooks": (ctx) => delete ctx.shell,
+      "a refused hook": (ctx) => (ctx.shell.hook = async () => { throw new Error("no such hook"); }),
+    };
+    for (const [name, take] of Object.entries(lacks)) {
+      const dir = project(name);
+      const working = await loadV2(dir);
+      const { hooks, ctx } = hostV2(dir);
+      take(ctx);
+      let unload = () => {};
+      const said = await errorsOf(async () => (unload = await setup(ctx)));
+      expect(said).toMatch(/^stride-opencode-lite: no hook section will run, because the plugin could not register its hooks: .*\n$/);
+      // The hooks it did get do nothing, and a copy that works is not held back.
+      await hooks["execute.before"]?.({ tool: "skill", input: { name: BEFORE_TASK_SKILL } });
+      await hooks["execute.after"]?.({ tool: "write", input: goal("V2", dir), status: "completed" });
+      expect(ran(dir)).toEqual([]);
+      unload();
+      await working.before("skill", { name: BEFORE_TASK_SKILL });
+      expect(ran(dir)).toEqual(["before_task"]);
+    }
+    await errorsOf(async () => expect(await setup(undefined as never)).toBeFunction());
+  });
+
+  test("setup says nothing in OpenCode 1, which calls it with a context of its own while the other part works", async () => {
+    const dir = project("small-context");
+    const plugin = await loadV1(dir);
+    const smaller = { options: {}, agent: {}, command: {}, plugin: {}, skill: {} };
+    let unload: unknown;
+    expect(await errorsOf(async () => (unload = await setup(smaller as never)))).toBe("");
+    expect(unload).toBeFunction();
+    await plugin.before("skill", { name: BEFORE_TASK_SKILL });
+    expect(ran(dir)).toEqual(["before_task"]);
+  });
+
+  test("a write that did not complete runs no section", async () => {
+    const dir = project("failed");
+    const { hooks, ctx } = hostV2(dir);
+    await setup(ctx);
+    for (const status of ["error", "running", undefined]) await hooks["execute.after"]({ tool: "write", input: goal("V2", dir), status });
+    expect(ran(dir)).toEqual([]);
+  });
+
+  test("after it is unloaded it runs no section and sets no variable", async () => {
+    const dir = project("unloaded");
+    const plugin = await loadV2(dir);
+    await plugin.unload();
+    await plugin.before("skill", { name: BEFORE_TASK_SKILL });
+    await plugin.after("write", goal("V2", dir));
+    expect(ran(dir)).toEqual([]);
+    expect(await plugin.env()).toEqual({});
+  });
+});

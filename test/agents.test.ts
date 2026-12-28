@@ -221,13 +221,30 @@ describe("permission blocks", () => {
     expect(fm).toMatch(/^\s+edit: deny$/m);
   });
 
+  it("lets the explorer and the reviewer edit markdown files, but neither goal.md nor anything whose name or folder starts with a dot", async () => {
+    // OpenCode takes the last pattern that matches; `*` also matches a slash.
+    const matches = (pattern: string, path: string) =>
+      new RegExp(`^${pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".")}$`, "s").test(path);
+    for (const name of ["task-explorer", "task-reviewer"]) {
+      const { permission } = Bun.YAML.parse(frontmatter(await readAgent(name))) as { permission: { edit: Record<string, string> } };
+      const rule = (path: string) => Object.entries(permission.edit).filter(([pattern]) => matches(pattern, path)).at(-1)?.[1];
+      for (const path of ["task1.md", "docs/implementation/PENDING/a_goal/task12.md", "docs/v1.2/task1.md", "docs/implementation/PENDING/tasks/add-a-savings-goal.md", "docs/2026-12-28-add_login.md"]) expect([path, rule(path)]).toEqual([path, "allow"]);
+      // The odd ones are the same file on a Mac: a long s, and the ligature of s and t.
+      for (const hooks of [".stride_lite.md", ".STRIDE_LITE.md", ".\u017ftride_lite.md", ".\ufb06ride_lite.md"]) {
+        for (const path of [hooks, `sub/${hooks}`]) expect([path, rule(path)]).toEqual([path, "deny"]);
+      }
+      for (const path of ["goal.md", "a/goal.md", ".opencode/agents/task-explorer.md", "sub/.OpenCode/commands/init.md", ".claude/skills/a/SKILL.md", ".github/x.md", "../outside.md", "package.json", ".git/hooks/pre-commit", ".stride-opencode-lite/.orchestrator_active", "task1.MD", ""]) expect([path, rule(path)]).toEqual([path, "deny"]);
+    }
+  });
+
   it("bounds task-reviewer's bash to a default-deny pattern map", async () => {
     const fm = frontmatter(await readAgent("task-reviewer"));
 
     // A catch-all deny is what makes an unlisted command the host's refusal
     // rather than the model's judgement call.
-    expect(fm).toMatch(/^\s+"\*": deny$/m);
-    expect(fm).toContain('"git diff --no-ext-diff --no-textconv*": allow');
+    const { permission } = Bun.YAML.parse(fm) as { permission: { bash: Record<string, string> } };
+    expect(permission.bash["*"]).toBe("deny");
+    expect(permission.bash["git diff --no-ext-diff --no-textconv*"]).toBe("allow");
     expect(fm).toContain("webfetch: deny");
   });
 });

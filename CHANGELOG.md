@@ -7,11 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — neither OpenCode 1 nor OpenCode 2 loaded the plugin (D577)
+
+`package.json` named a module with constants and helpers beside the plugin, and
+a function as its default export. OpenCode 1.19.6 refused it with "Plugin export
+is not a function", and OpenCode 2.6.7 loads only a default object. So no section
+of `.stride_lite.md` ever ran there. `package.json` now names `src/plugin.ts`,
+whose one export has a part for each version. Both share the same routing and the
+same activation-marker check. `after_goal` now runs in both. `before_task` and
+`after_task` still do not run when an agent starts, as the README's limits say.
+
+**To update, follow "Updating the plugin" in the README.** OpenCode may keep its
+copy of the old release, and OpenCode 2 needs the key `plugins`, not `plugin`.
+
+- `printenv STRIDE_OPENCODE_LITE_HOOKS_ACTIVE`, run by the agent, prints the
+  plugin's version when OpenCode loaded the hooks, and nothing when it did not.
+- The explorer and the reviewer may no longer edit a `goal.md`, a file that is not
+  markdown, or anything whose name or folder starts with a dot, such as
+  `.stride_lite.md` or `.opencode/`. Now that the plugin loads, an edit of
+  `.stride_lite.md` would have let them run commands. For the same reason the
+  plugin stops a patch that moves a file onto `.stride_lite.md`. Task files in a
+  folder whose name starts with a dot can no longer be written by these agents.
+- With the plugin named twice, in two ways, only one copy runs a section.
+- `@opencode-ai/plugin` is now an optional peer dependency.
+
 ### Added — a test in the real OpenCode programs (W3402)
 
 `bun run test:host` installs this plugin with `install.sh` and works it in
 OpenCode 1.19.6 and OpenCode 2.6.7 with a scripted model. It checks what
-OpenCode lists after an install, whether it loads the plugin, which sections of
+OpenCode lists after an install, that it loads the plugin, which sections of
 `.stride_lite.md` run while a goal is worked, and what each command sends. A
 fault that a later change will mend is a case that must fail, with that change's
 name. The README says what the test needs, downloads and does not cover.
