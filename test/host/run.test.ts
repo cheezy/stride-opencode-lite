@@ -10,11 +10,11 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { type Case, casesOf, hookFile, type Install, type Left, LISTED, loadErrors, names, problemsOf, REPO, saysHowToStart, SECRET, SECTIONS, shellBlocks, blockWith, failing, toolProblems } from "./cases";
+import { type Case, casesOf, hookFile, type Install, type Left, LISTED, loadErrors, names, problemsOf, REPO, saysHowToStart, SECRET, SECTIONS, shellBlocks, blockWith, failing, toolProblems, typedIn } from "./cases";
 import { addressIn } from "./drive";
 import { agentMark, startModelServer, toolCall, type Action, type AgentPlay, type ModelServer, type Playing, type Script } from "./model-server";
 import { lostItsParent, ProcessTracker } from "./processes";
-import { allChecks, allPassed, CHECKS, copyPlugin, judge, main, packPlugin, unlisted, type Options } from "./run";
+import { allChecks, allPassed, CHECKS, copyPlugin, judge, main, packPlugin, SERVERS, unlisted, type Options } from "./run";
 import {
   childEnv,
   findRelease,
@@ -502,7 +502,9 @@ describe("an agent", () => {
 
 test("no case's key is part of another's or of a command's text, so each request finds its case", () => {
   const texts = LISTED.command.map((name) => readFileSync(join(REPO, `commands/${name}.md`), "utf8"));
-  for (const { key, typed } of CASES) {
+  for (const tested of CASES) {
+    const { key } = tested;
+    const typed = typedIn(tested, "/made-up");
     expect(CASES.filter((other) => other.key.includes(key))).toHaveLength(1);
     expect(texts.filter((text) => text.includes(key))).toEqual([]);
     expect("text" in typed ? typed.text : typed.args).toContain(key);
@@ -559,18 +561,56 @@ describe("a case", () => {
     const { key, typed } = caseOf(`hk-${name}`);
     const { args } = typed as { args: string };
     const text = readFileSync(join(REPO, `commands/${name}.md`), "utf8").split(/^---$/m).slice(2).join("---").trim().replaceAll("$ARGUMENTS", () => args);
-    expect(args).toEndWith(key);
+    expect(args).toEndWith(`${key}!`);
     expect(text).toContain(args);
     expect(wrong(key, { received: `${text}\n` })).toEqual([]);
     expect(wrong(key, { received: `---\ndescription: x\n---\n${text}` })[0]).toStartWith(`OpenCode put something before the text of /${name}: ---`);
     expect(wrong(key, { received: text.replace(args, "") })[0]).toStartWith(`OpenCode changed the text of /${name}: the first other line is `);
   });
 
-  test("of a shell mark needs that it ran, and that the command says what to do instead", () => {
-    const says = "Give such text in a later message.";
-    expect(wrong("hk-mark", { received: `Add news ran hk-mark\n${says}` })).toEqual([]);
-    expect(wrong("hk-mark", { received: `Add news !\`printf ran\` hk-mark\n${says}` })).toEqual(["the mark did not run, so a warning would be wrong"]);
-    expect(wrong("hk-mark", { received: "Add news ran hk-mark" })).toEqual(["/create-goal does not tell how to give text from somewhere else"]);
+  test("of a shell mark is wrong when it ran too late, not at all or twice, or when its result is not in its place", () => {
+    const judged = (before: string, after: string, received = "Add news ran-first hk-mark") => {
+      const project = mkdtempSync(join(files, "mark-"));
+      const ran = join(project, "ran.txt");
+      if (before) writeFileSync(ran, before);
+      caseOf("hk-mark").play({ host: "V1", project, settings: files }).main("", "").next();
+      if (after) writeFileSync(ran, after);
+      return wrong("hk-mark", { project, received });
+    };
+    expect(judged("ran\n", "")).toEqual([]);
+    expect(judged("", "ran\n")).toEqual(["the mark had not run when the model was asked, so the warning would be wrong"]);
+    expect(judged("", "")).toHaveLength(1);
+    expect(judged("ran\n", "ran\nran\n")).toEqual([expect.stringContaining("what the mark wrote: expected ")]);
+    expect(judged("ran\n", "", "Add news hk-mark")).toEqual(["the mark's result does not stand in its place"]);
+  });
+
+  test("of a message or a requirements file with a shell mark is wrong when a line of it changed or the mark ran", () => {
+    for (const key of ["hk-message", "hk-report-goal", "hk-report-task"]) {
+      const project = join(files, key);
+      mkdirSync(project);
+      const { value } = caseOf(key).play({ host: "V1", project, settings: files }).main("", "").next();
+      const text = `=== a.md ===\n\n${(value as { content: string }).content}`;
+      if (key === "hk-message") expect(text).toContain((typedIn(caseOf(key), project) as { text: string }).text);
+      expect(text).toContain("!`echo ran >> ");
+      for (const part of ["holds `total` in backquotes", "Ada's page shows $(echo ran >> ", "@notes.md"]) expect(text).toContain(part);
+      const judged = (sent: string, prompt = sent.replaceAll("@", "`@`")) => wrong(key, { project, received: sent, agents: [worked("x", { prompt })] });
+      expect(judged(text)).toEqual([]);
+      expect(judged(text, text)).toEqual([expect.stringContaining("with each at sign in backquotes")]);
+      for (const other of [text.replace(/!`[^`]+`/, "ran-first"), text.replace("`total`", "total"), text.replace("$1", ""), text.replace("$ARGUMENTS", "x"), ""]) expect(judged(other)).toHaveLength(key === "hk-message" ? 2 : 1);
+      expect(wrong(key, { project, received: text })).toEqual([expect.stringContaining("did not reach the agent as it was written")]);
+      writeFileSync(join(project, "ran.txt"), "ran\n");
+      expect(judged(text)).toEqual(["the shell mark ran"]);
+    }
+  });
+
+  test("of a file that the arguments name wants its text from OpenCode 1 alone", () => {
+    const named = "Mend the page in @hk-names.txt";
+    const attached = `${named}\na line that only the named file holds`;
+    expect(wrong("hk-names", { host: "V1", received: attached })).toEqual([]);
+    expect(wrong("hk-names", { host: "V2", received: named })).toEqual([]);
+    expect(wrong("hk-names", { host: "V1", received: named })).toHaveLength(1);
+    expect(wrong("hk-names", { host: "V2", received: attached })).toHaveLength(1);
+    expect(wrong("hk-names", { host: "V2", received: "Mend the page" })).toEqual(["the arguments did not come as they were typed"]);
   });
 
   test("of an agent's answer needs that it came the way the version gives it", () => {
@@ -1040,13 +1080,6 @@ describe("a mark", () => {
 
   test("every mark names one of the later tasks, and its pattern matches neither a time limit, a server's end nor a missing tool", () => {
     const later = [
-      "Make OpenCode 1 and OpenCode 2 load the stride-opencode-lite plugin",
-      "Give the Lite agents and the init command names that clash with nothing",
-      "Let the Lite reviewer read the changes, and give each agent only the tools it needs",
-      "Run before_task and after_task when the Lite explorer and reviewer start",
-      "Say how the Lite skills start their agents in OpenCode 1 and OpenCode 2",
-      "Make the Lite creation helpers work in zsh, stop on bad input and need no yq",
-      "Warn that OpenCode runs shell marks inside a Lite command's arguments",
       "Install stride-opencode-lite where OpenCode looks for it and add only the files it uses",
     ];
     const others = [
@@ -1058,14 +1091,12 @@ describe("a mark", () => {
       ...["skill", "task", "subagent", "bash", "shell"].map((tool) => `OpenCode offers no tool "${tool}"; it offers: read`),
       `${LISTED.agent[2]}: OpenCode offers no tool "read"; it offers: skill`,
     ];
-    for (const { known } of CASES) {
-      for (const host of HOSTS) {
-        const mark = known?.(host);
-        if (!mark) continue;
-        expect(later).toContain(mark.task);
-        expect(mark.because.flags).not.toMatch(/[gy]/);
-        expect(others.filter((problem) => mark.because.test(problem))).toEqual([]);
-      }
+    const marks = Object.values(SERVERS).flatMap(({ known }) => known ?? []);
+    expect(marks).not.toEqual([]);
+    for (const { task, because } of marks) {
+      expect(later).toContain(task);
+      expect(because.flags).not.toMatch(/[gy]/);
+      expect(others.filter((problem) => because.test(problem))).toEqual([]);
     }
   });
 });
@@ -1184,10 +1215,6 @@ describe("a run", () => {
       for (const tested of casesOf("project").slice(0, 3)) {
         expect(output).toContain(`FAIL   ${CHECKS.works(host, tested)}\n        the case did not finish within its time limit`);
       }
-      // A mark does not cover a case that never came to its end.
-      const marked = caseOf("hk-mark");
-      expect(marked.known).toBeDefined();
-      expect(output).toContain(`FAIL   ${CHECKS.works(host, marked)}\n        it fails in another way than its mark says:\n        the case did not finish within its time limit`);
     }
   });
 

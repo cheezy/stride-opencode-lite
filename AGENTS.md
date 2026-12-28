@@ -551,9 +551,11 @@ command. Both stages have negative controls, in-script and in the wrapper.
 | `commands/create-task.md` | `stride-opencode-lite-create-task` | `<prompt> [--requirements-dir <path>] [--output-dir <path>]` |
 | `commands/stride-lite-init.md` | `stride-opencode-lite-init` | `[--force]` |
 
-**Commands are thin shells, and that boundary is the point.** A command parses
-`$ARGUMENTS`, activates its skill, and surfaces the skill's stdout. It holds no
-decomposition, no slugification, no path resolution and no file writing. A
+**Commands are thin shells, and that boundary is the point.** A command takes
+its arguments, activates its skill, and surfaces the skill's stdout. It holds no
+decomposition, no slugification, no path resolution and no file writing, with one
+exception: a creation command has the model save a later message with text from
+somewhere else as a file in the requirements folder, before the skill starts. A
 command that starts making decisions has to be kept in sync with a skill that
 already makes them, and the two will disagree.
 
@@ -567,6 +569,23 @@ Two consequences worth stating, because both are easy to get wrong:
   in all three is count-agnostic — it names what the skill does, never how many
   steps it takes.
 
+**Never put text from an app, a bug report, a task, a mail or a web page into a
+command's arguments, and never suggest that to the user.** OpenCode puts the arguments
+into the command's text and then runs every shell mark in it (what stands between an
+exclamation mark directly followed by a backquote and the next backquote, even when
+that one is the command's own) on the user's machine, without asking and before the
+model sees anything. Save such text as a file in the requirements folder, or send it in
+a later message that begins with words of the user's own. The creation commands tell the
+model to save such a message as a file too, and not to copy it into a shell command,
+where only the model's own quoting would keep it from being run. That quoting still
+guards the title that the agent makes from the text: it goes into the skill's second
+block in single quotes.
+
+**A command names `$ARGUMENTS` once, on a line of its own between two tags.** In
+backquotes, a prompt that merely ends in an exclamation mark makes a shell mark
+together with the command's own backquote, and OpenCode runs a piece of the command's
+text. A second place would run each mark a second time. The skills do not name it.
+
 **OpenCode command frontmatter carries only `description`.** Claude Code's
 `allowed-tools` and `argument-hint` keys have no OpenCode equivalent, so the
 usage line lives in the description and in the body's Step 1 rather than in a
@@ -577,6 +596,8 @@ frontmatter key.
 1. Create `commands/<name>.md` with a `description` frontmatter key, a single-`#`
    title, `## What to do` with numbered `### Step` subsections, a `## Defaults`
    table when the command has defaulted flags, and `## What this command does NOT do`.
+   Copy the `<arguments>` block of another command. A command that takes free text also
+   needs the paragraphs that say what OpenCode does with it.
 2. Create the matching skill. The skill owns the orchestration; the command file
    stays a thin shell.
 3. Document it in README.md under `## Commands` with at least one copy-paste example.

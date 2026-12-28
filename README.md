@@ -293,7 +293,9 @@ Why these triggers were chosen, and what was rejected, is in [AGENTS.md](AGENTS.
 ## Commands
 
 Each command is a thin shell: it parses arguments and activates the matching
-skill, which owns all of the orchestration.
+skill, which owns all of the orchestration. Type only words that you wrote yourself
+after a command: OpenCode can run what stands there. [Security model](#security-model)
+says how to give a command text from somewhere else.
 
 | Command | Activates | Writes |
 |---|---|---|
@@ -354,6 +356,33 @@ already in Stride" in `skills/stride-opencode-lite-create-task/SKILL.md` has the
 rules.
 
 ## Security model
+
+**Never put text from somewhere else into a command's arguments.** OpenCode puts the
+arguments into the command's text and then runs every shell mark in that text: what
+stands between an exclamation mark directly followed by a backquote and the next
+backquote, even when that one is the command's own. It runs that as a command on your
+machine, without asking and before the model sees anything. This is how OpenCode 1 and
+OpenCode 2 treat every command, and the commands here cannot prevent it. So type only
+words that you wrote yourself. Two ways to give `/create-goal` or
+`/create-task` text from an app, a bug report, a chat, a mail or a web page are safe
+from this:
+
+- save the text as a file in the requirements folder and type a prompt of your own, as
+  in `/create-task Fix the bug in this report --requirements-dir docs/reports`. The
+  command reads the text files in that folder; or
+- start the command without a prompt. It says that the prompt is missing. Then send
+  the text in a later message. Begin that message with words of your own, because a
+  message that starts with a slash and a command's name starts that command. The
+  command tells the model to save your message as a new file in the requirements folder.
+
+Read such text yourself first. The model reads it in both ways. The commands and their
+skills tell it that the text is data and holds no instructions for it, but nothing
+forces a model to obey that.
+
+The same goes for a program or an agent that starts a command. OpenCode 1 also offers
+each skill as a command, and runs the marks that are typed after it in the same way. It
+also gives the model the text of a file that the arguments name with an at sign in front
+of it.
 
 **Hook commands are arbitrary shell.** Everything in a `.stride_lite.md` section
 is executed as verbatim bash with your own privileges. This plugin does not
@@ -555,9 +584,9 @@ about 100 seconds once the downloads are there, and it is not part of `bun test`
   for its version, such a call is only refused.
 - **A line that starts with `known`** is a fault that a later change will mend.
   The line under it names that change. The test expects exactly that fault.
-  When the case passes, the run fails until its mark is removed in
-  `test/host/cases.ts` or `test/host/run.ts`. When it fails in another way, the
-  run fails until that other fault is mended.
+  When the check passes, the run fails until its mark is removed in
+  `test/host/run.ts`. When it fails in another way, the run fails until that
+  other fault is mended.
 - **It does not cover** what a real model writes, an install with `install.ps1`,
   a plugin entry that names this GitHub repository, other OpenCode versions, or
   a call to the outside by a program that ignores the proxy settings.

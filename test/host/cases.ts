@@ -21,14 +21,13 @@ export const LISTED: Record<Kind, string[]> = {
 const [DECOMPOSER, EXPLORER, REVIEWER] = LISTED.agent;
 const [CREATE_GOAL, CREATE_TASK, INIT, WORKFLOW] = LISTED.skill;
 
-/** A fault that a later task fixes: its case has to fail, and only in this way. */
+/** A fault that a later task fixes: the check that lists what an install holds has to fail, and only in this way. */
 export interface Known {
   /** The title of the task that fixes it. That task removes the mark. */
   task: string;
-  /** What every problem of the case looks like while the fault is there. */
+  /** What every problem of that check looks like while the fault is there. */
   because: RegExp;
 }
-const WARNING = "Warn that OpenCode runs shell marks inside a Lite command's arguments";
 export const PLACE = "Install stride-opencode-lite where OpenCode looks for it and add only the files it uses";
 
 // --- The project ---
@@ -221,11 +220,10 @@ export interface Case {
   name: string;
   /** Part of the project's folder name and of what the person typed. */
   key: string;
-  typed: Typed;
+  typed: Typed | ((project: string) => Typed);
   play(place: Place): Omit<Play, "key">;
   /** What is wrong with what the case left behind. */
   check?(left: Left): string[];
-  known?(host: Host): Known;
 }
 
 /** Where a case is worked. */
@@ -238,19 +236,29 @@ export interface Place {
 
 const message = (key: string): Typed => ({ text: `Work the made-up goal of ${key}.` });
 
-/** A command whose text and arguments must reach the model as they are. */
+/** For a case that only looks at what reached the model. */
+const says: Case["play"] = () => ({
+  *main() {
+    return "finished";
+  },
+});
+
+/** What the person types in a case, in this project. */
+export const typedIn = ({ typed }: Case, project: string): Typed => (typeof typed === "function" ? typed(project) : typed);
+
+/**
+ * A command whose text and arguments must reach the model as they are. The
+ * arguments end in an exclamation mark: directly before a backquote of the
+ * command's own it would make OpenCode run a piece of the command's text.
+ */
 const command = (name: string, args: string): Case => {
   const key = `hk-${name}`;
-  const all = `${args} ${key}`;
+  const all = `${args} ${key}!`;
   return {
     name: `/${name} reaches the model with its whole text and the person's arguments`,
     key,
     typed: { command: name, args: all },
-    play: () => ({
-      *main() {
-        return "finished";
-      },
-    }),
+    play: says,
     check({ playing: { received } }) {
       const text = withoutFrontmatter(inRepo(`commands/${name}.md`)).replaceAll("$ARGUMENTS", () => all);
       if (!received.includes(text)) return [`OpenCode changed the text of /${name}: ${firstDifference(text, received)}`];
@@ -262,24 +270,58 @@ const command = (name: string, args: string): Case => {
 
 const COMMANDS = [
   command("create-goal", `Add "news" for Ada's shop --output-dir docs/made-up`),
-  command("create-task", `Mend the 50% sum & the 'total' --requirements-dir docs/needs`),
+  command("create-task", `Mend the 50% sum & the 'total': \`sum\` reads $1 --requirements-dir docs/needs`),
   command("stride-lite-init", "--force"),
 ];
 
-const mark: Case = {
-  name: "a shell mark in the arguments of /create-goal runs before the model is asked, and the command warns of it",
-  key: "hk-mark",
-  typed: { command: "create-goal", args: "Add news !`printf ran` hk-mark" },
-  play: () => ({
-    *main() {
-      return "finished";
-    },
-  }),
-  check: ({ playing: { received } }) => [
-    ...(received.includes("Add news ran hk-mark") ? [] : ["the mark did not run, so a warning would be wrong"]),
-    ...(/later message/i.test(received) ? [] : ["/create-goal does not tell how to give text from somewhere else"]),
+/** What a shell mark in these cases writes when OpenCode runs it. */
+const RAN = "ran.txt";
+/** A harmless shell mark: OpenCode runs the text between the backquotes, which adds a line to a file of the project. */
+const shellMark = (project: string) => `!\`echo ran >> ${quoted(join(project, RAN))}; printf '%s-%s' ran first\``;
+/** Text from somewhere else, with several things that OpenCode or a shell can take for more than text. */
+const report = (project: string) =>
+  [
+    `The total shows ${shellMark(project)} in place of a price.`,
+    "The label holds `total` in backquotes, with no exclamation mark before them.",
+    "The price reads $1, then $ARGUMENTS.",
+    `Ada's page shows $(echo ran >> ${quoted(join(project, RAN))}) too.`,
+    "/create-task stands at the start of a line, and @notes.md names a file.",
+  ].join("\n");
+const nothingRan = (project: string) => (existsSync(join(project, RAN)) ? ["the shell mark ran"] : []);
+
+function markCase(): Case {
+  let before = false;
+  return {
+    name: "a harmless mark in the arguments runs before the model is asked in both versions, so the warning stays true for the releases the plugin supports",
+    key: "hk-mark",
+    typed: (project) => ({ command: "create-goal", args: `Add news ${shellMark(project)} hk-mark` }),
+    play: ({ project }) => ({
+      *main() {
+        before = existsSync(join(project, RAN));
+        return "finished";
+      },
+    }),
+    check: ({ project, playing: { received } }) => [
+      ...(before ? [] : ["the mark had not run when the model was asked, so the warning would be wrong"]),
+      ...(received.includes("Add news ran-first hk-mark") ? [] : ["the mark's result does not stand in its place"]),
+      ...(existsSync(join(project, RAN)) ? differs("what the mark wrote", "ran\n", readFileSync(join(project, RAN), "utf8")) : []),
+    ],
+  };
+}
+
+const NAMED_FILE = "a line that only the named file holds";
+const namesFile: Case = {
+  name: "a file that the arguments name with an at sign comes with the command in OpenCode 1 and stays a name in OpenCode 2, as README.md says",
+  key: "hk-names",
+  typed: { command: "create-task", args: "Mend the page in @hk-names.txt" },
+  play(place) {
+    writeFileSync(join(place.project, "hk-names.txt"), `${NAMED_FILE}\n`);
+    return says(place);
+  },
+  check: ({ host, playing: { received } }) => [
+    ...(received.includes("Mend the page in @hk-names.txt") ? [] : ["the arguments did not come as they were typed"]),
+    ...differs("that the file's text came with the command", host === "V1", received.includes(NAMED_FILE)),
   ],
-  known: () => ({ task: WARNING, because: /^\/create-goal does not tell how/ }),
 };
 
 const waiting: Case = {
@@ -979,25 +1021,27 @@ const TITLE = `Bob's "néws"\nboard \`touch ran\` $(touch ran) ${"long ".repeat(
 const NAME = `bob-s-news-board-touch-ran-touch-ran-${"long-".repeat(7)}lon`;
 const NEED = "The first need of 'Bob'.\n";
 
+/** A text as the skills say to write it in an agent's prompt, so that OpenCode 1 attaches no file that it names. */
+const inPrompt = (text: string) => text.replaceAll("@", "`@`");
 /**
  * Follows a creation skill from its arguments to its files, as a model would: a refusal of the first block ends it,
  * and every value that a later call needs is taken from what an earlier one printed.
  */
-const follows = (name: string, key: string, kind: "goal" | "task", args: { typed: string; words: string[] }): Case => ({
+const follows = (name: string, key: string, kind: "goal" | "task", args: { typed: string; words: string[] }, need: (project: string) => string = () => NEED): Case => ({
   name,
   key,
   typed: { command: `create-${kind}`, args: `${args.typed} ${key}` },
   play: ({ project }) => ({
     agents: { [DECOMPOSER]: answers },
     *main() {
-      yield* writes(join(project, "my needs/a.md"), NEED);
+      yield* writes(join(project, "my needs/a.md"), need(project));
       const text = yield* skill(kind === "goal" ? CREATE_GOAL : CREATE_TASK);
       const read = yield* fills(text, "parse_args", { "<arguments>": [...args.words, key].map(quoted).join(" ") });
       const output = /^OUTPUT_DIR=(.*)$/m.exec(read)?.[1];
       const prompt = /^PROMPT='(.*)'$/m.exec(read)?.[1].replaceAll("'\\''", "'");
       if (output === undefined || prompt === undefined) return "finished";
       const needs = read.slice(read.indexOf("Requirements:\n"));
-      yield* dispatch(DECOMPOSER, key, `\n\nrequirements_text:\n${needs}\n\nmode: ${kind}`, `prompt: ${prompt}`);
+      yield* dispatch(DECOMPOSER, key, inPrompt(`\n\nrequirements_text:\n${needs}\n\nmode: ${kind}`), inPrompt(`prompt: ${prompt}`));
       const made = yield* fills(text, "slugify", { "<title>": quoted(TITLE), "<output dir>": output });
       const path = /^(?:GOAL_DIR|TASK_PATH)=(.*)$/m.exec(made)?.[1].trim();
       if (!path) throw new Error(`the second block gave no path: ${made}`);
@@ -1065,6 +1109,24 @@ const long: Case = {
   }),
 };
 
+/** The first way: a file in the requirements folder, worked to its end by the skill's own commands. */
+const reportFile = (kind: "goal" | "task"): Case => ({
+  ...follows(`a requirements file that holds such a mark reaches the agent unchanged and nothing in it runs, in both versions${kind === "task" ? " (/create-task)" : ""}`, `hk-report-${kind}`, kind, { typed: "Mend what the report says --requirements-dir='my needs'", words: ["Mend", "what", "the", "report", "says", "--requirements-dir=my needs"] }, (project) => `${report(project)}\n`),
+  check: ({ project, playing: { agents } }) => [...(agents[0]?.prompt.includes(inPrompt(`=== a.md ===\n\n${report(project)}\n`)) ? [] : ["the file did not reach the agent as it was written, with each at sign in backquotes"]), ...nothingRan(project)],
+});
+
+/** The second way: a later message. The model saves it as a file, as the commands say, and gives the skill a prompt of its own. */
+const reported = (project: string) => `My report of hk-message:\n${report(project)}`;
+const messageCase: Case = {
+  ...follows("a message that holds such a mark reaches the model unchanged and nothing in it runs, in both versions", "hk-message", "goal", { typed: "", words: ["Mend", "what", "the", "message", "says", "--requirements-dir=my needs"] }, (project) => `${reported(project)}\n`),
+  typed: (project) => ({ text: reported(project) }),
+  check: ({ project, playing: { received, agents } }) => [
+    ...(received.includes(reported(project)) ? [] : ["OpenCode changed the message"]),
+    ...(agents[0]?.prompt.includes(inPrompt(`=== a.md ===\n\n${reported(project)}\n`)) ? [] : ["the saved message did not reach the agent as it was written, with each at sign in backquotes"]),
+    ...nothingRan(project),
+  ],
+};
+
 const refuses: Case = {
   ...follows("a prompt with an unknown option writes nothing in both versions", "hk-unknown", "goal", { typed: "Add news --output made-up", words: ["Add", "news", "--output", "made-up"] }),
   check: ({ project, playing: { agents, steps } }) => [
@@ -1079,7 +1141,7 @@ export type Install = "project" | "global" | "elsewhere";
 
 /** The cases worked after an install, in this order. */
 export const casesOf = (install: Install): Case[] =>
-  ({ project: [...COMMANDS, mark, waiting, loads, unfinished, checked, goal, stopped("before_task", EXPLORER), stopped("after_task", REVIEWER), goalFails, patched, reviews, refusals, range, limits, hookFileKept, tools, beside("hk-beside", "for all projects"), ownInit, initWrites, starts, whole, creates, finishes("bash"), refuses, long, inOrder, breaks,
+  ({ project: [...COMMANDS, markCase(), messageCase, namesFile, reportFile("goal"), reportFile("task"), waiting, loads, unfinished, checked, goal, stopped("before_task", EXPLORER), stopped("after_task", REVIEWER), goalFails, patched, reviews, refusals, range, limits, hookFileKept, tools, beside("hk-beside", "for all projects"), ownInit, initWrites, starts, whole, creates, finishes("bash"), refuses, long, inOrder, breaks,
     extras("hk-both", "with the exploratory testing and security review plugins installed, both versions start their agents from the workflow", [EXPLORING, SECURING]),
     extras("hk-secures", "with only the security review plugin installed, the workflow starts its agent and skips the exploratory step", [SECURING]),
     extras("hk-explores", "with only the exploratory testing plugin installed, the workflow starts its agent and skips the security step", [EXPLORING]),

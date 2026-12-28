@@ -14,7 +14,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync,
 import { constants, tmpdir } from "node:os";
 import { basename, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
-import { casesOf, hookFile, installFullPlugin, LISTED, makeProject, PLACE, problemsOf, REPO, run, type Case, type Install, type Known } from "./cases";
+import { casesOf, hookFile, installFullPlugin, LISTED, makeProject, PLACE, problemsOf, REPO, run, typedIn, type Case, type Install, type Known } from "./cases";
 import { addressIn, connect, PASSWORD_ENV, type Kind, type OpenCode } from "./drive";
 import { startModelServer, type ModelServer, type Playing } from "./model-server";
 import { launch, ProcessTracker } from "./processes";
@@ -72,7 +72,7 @@ interface Server {
   /** Set while OpenCode finds nothing after this install. */
   known?: Known;
 }
-const SERVERS: Record<Install, Server> = {
+export const SERVERS: Record<Install, Server> = {
   project: { shell: "/bin/bash", settings: ".config" },
   global: { shell: "zsh", settings: ".config" },
   elsewhere: { shell: "/bin/bash", settings: "my settings", known: { task: PLACE, because: /^OpenCode does not list the / } },
@@ -221,7 +221,7 @@ async function work(tested: Case, opencode: OpenCode, model: ModelServer, prepar
     try {
       // V2 has a project's files only a moment later. What is still missing then fails the case itself.
       await unlisted(opencode, project, context.limits.case / 6, AbortSignal.any([context.signal, limit]));
-      permissions = await opencode.work(project, tested.typed, playing, AbortSignal.any([context.signal, limit]));
+      permissions = await opencode.work(project, typedIn(tested, project), playing, AbortSignal.any([context.signal, limit]));
     } catch (error) {
       context.signal.throwIfAborted();
       const reason = limit.aborted ? "the case did not finish within its time limit" : (error as Error).message;
@@ -278,7 +278,7 @@ async function serve(program: string, install: Install, folders: Folders, contex
       done(CHECKS.lists(host, install), missing, server.known);
       for (const tested of casesOf(install).slice(0, context.casesEach)) {
         const { problems, playing } = await work(tested, opencode, model, prepareProject, folders, logFile, { ...context, signal: over });
-        done(CHECKS.works(host, tested), problems, tested.known?.(host), playing && trace(playing));
+        done(CHECKS.works(host, tested), problems, undefined, playing && trace(playing));
       }
       if (model.unknown.length > 0) throw new Error(`requests that belong to no case: ${model.unknown.join("; ")}`);
     };

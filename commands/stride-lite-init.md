@@ -7,13 +7,19 @@ description: >-
 
 Scaffold a project-local `.stride_lite.md` in the current working directory.
 
-**All orchestration lives in `skills/stride-opencode-lite-init/SKILL.md`** — argument parsing, the canonical template, the collision check and the success-message contract. This command is the surface: it parses `$ARGUMENTS` and activates the skill.
+**All orchestration lives in `skills/stride-opencode-lite-init/SKILL.md`** — argument parsing, the canonical template, the collision check and the success-message contract. This command is the surface: it takes the arguments and activates the skill.
 
 ## What to do
 
 Follow these steps in order. Do NOT skip steps.
 
-### Step 1: Parse `$ARGUMENTS`
+### Step 1: Parse the arguments
+
+The user's arguments are between these two tags. When nothing is there, the command came without arguments.
+
+<arguments>
+$ARGUMENTS
+</arguments>
 
 Usage:
 
@@ -21,7 +27,7 @@ Usage:
 [--force]
 ```
 
-Hand the unmodified argument string to the `stride-opencode-lite-init` skill. It parses the single optional flag internally:
+Hand the arguments, as they stand between the tags, to the `stride-opencode-lite-init` skill. It parses the single optional flag internally:
 
 - **(no args)** — write `.stride_lite.md` only if nothing is already there
 - **`--force`** — overwrite an existing `.stride_lite.md`, or proceed normally when none exists
@@ -30,7 +36,7 @@ Any other argument is a hard error surfaced by the skill, **not silently absorbe
 
 ### Step 2: Activate the `stride-opencode-lite-init` skill
 
-Activate the skill and pass `$ARGUMENTS` through verbatim.
+Activate the skill and pass the arguments through verbatim.
 The skill walks every flow step documented in `skills/stride-opencode-lite-init/SKILL.md`:
 
 1. Parse the optional `--force` flag

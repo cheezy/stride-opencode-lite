@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security — the creation commands say that OpenCode runs shell marks in what you type after them (D583)
+
+OpenCode puts the arguments into a command's text and then runs every shell mark in it,
+on your machine, without asking and before the model sees anything. No text of a plugin
+can prevent that.
+
+- The README, `/create-goal` and `/create-task` now say so. They name two ways to
+  give a command text from somewhere else that are safe from this: a file in the
+  requirements folder, or a later message, which the model is told to save as such a file.
+- A prompt that ends in an exclamation mark no longer makes OpenCode run a piece of the
+  command's own text. The arguments stood in backquotes there, and now stand once, on a
+  line of their own.
+
 ### Fixed — /create-goal and /create-task needed files, a program and a shell they often did not have (D582)
 
 The two creation skills pointed at helper files that OpenCode does not load with a

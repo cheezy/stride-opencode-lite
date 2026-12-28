@@ -42,7 +42,7 @@ No positional arguments. No other flags. Any unknown argument is a hard error su
 
 ### Step 1 — Parse arguments
 
-Parse `$ARGUMENTS` for a single optional `--force` token. Two valid argv shapes:
+Parse the typed arguments for a single optional `--force` token. Two valid argv shapes:
 
 - `` (empty) — no overwrite
 - `--force` — overwrite allowed
