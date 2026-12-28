@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, it } from "bun:test";
 import { existsSync } from "node:fs";
-import { cp, mkdtemp, mkdir, rm, writeFile, readFile, readdir } from "node:fs/promises";
+import { chmod, cp, mkdtemp, mkdir, rm, writeFile, readFile, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -150,7 +150,7 @@ describe("install.sh", () => {
     // Delete a DIFFERENT installed file. If the refusal happened mid-copy, this
     // one would be restored — which is the partial install the refusal exists
     // to prevent.
-    await rm(join(dest, "agents/task-reviewer.md"));
+    await rm(join(dest, "agents/stride-opencode-lite-task-reviewer.md"));
 
     const second = await run(src, { cwd: first.cwd, home: first.home });
 
@@ -158,7 +158,7 @@ describe("install.sh", () => {
     expect(second.stderr).toContain("refusing to overwrite");
     expect(second.stderr).toContain("lib/slugify.md");
     expect(await readFile(edited, "utf8")).toContain("USER EDIT");
-    expect(existsSync(join(dest, "agents/task-reviewer.md"))).toBe(false);
+    expect(existsSync(join(dest, "agents/stride-opencode-lite-task-reviewer.md"))).toBe(false);
   });
 
   it("--force overwrites and purges stale files inside a skill", async () => {
@@ -186,13 +186,13 @@ describe("install.sh", () => {
     const clone = Bun.spawnSync(["git", "clone", "--quiet", repoRoot, src]);
     expect(clone.exitCode).toBe(0);
     await cp(join(repoRoot, "install.sh"), join(src, "install.sh"));
-    await rm(join(src, "agents/task-reviewer.md"));
+    await rm(join(src, "commands/create-goal.md"));
 
     const { stdout, stderr, exitCode } = await run(src);
 
     expect(exitCode).not.toBe(0);
     expect(stderr).toContain("INSTALL IS INCOMPLETE");
-    expect(stderr).toContain("agents/task-reviewer.md");
+    expect(stderr).toContain("commands/create-goal.md");
     expect(stdout).not.toContain("Verified");
   });
 
@@ -456,4 +456,137 @@ describe.skipIf(!pwshPresent)("install.ps1 under pwsh", () => {
     expect(stdout).toContain("-Global");
     expect(stdout).toContain("STEP 2");
   }, PWSH_TIMEOUT_MS);
+});
+
+/** What stands in the four old files of every released Lite version, and one line of the full plugin's explorer. */
+const OLD_LITE = {
+  "agents/task-explorer.md": "You are the stride-opencode-lite task-explorer: a read-only codebase explorer\n",
+  "agents/task-reviewer.md": "You are the stride-opencode-lite task-reviewer: a code-change reviewer\n",
+  "agents/create-decomposer.md": "You help the `stride-opencode-lite-create-goal` skill.\n",
+  "commands/init.md": "All orchestration lives in `skills/stride-opencode-lite-init/SKILL.md`\n",
+};
+const FULL_PLUGINS = "You are a Stride Task Explorer specializing in targeted codebase exploration\n";
+const OLD_NOTE = "an earlier version of Lite left these files";
+const OTHER_NOTE = "these files have a name that Lite once used, but were not";
+
+const place = async (root: string, files: Record<string, string>) => {
+  for (const [path, text] of Object.entries(files)) {
+    await mkdir(join(root, path, ".."), { recursive: true });
+    await writeFile(join(root, path), text);
+  }
+};
+/** The files that each of the two notes names, relative to `root`. */
+const noted = (stderr: string, root: string): { old: string[]; other: string[] } => {
+  const under = (note: string) => {
+    const [, after] = stderr.split(note);
+    // The list is the first run of indented lines after the note.
+    const list = after?.match(/\n\n((?: {2}\S.*\n)+)/)?.[1] ?? "";
+    return list.split("\n").filter(Boolean).map((line) => line.slice(line.indexOf(root) + root.length + 1));
+  };
+  return { old: under(OLD_NOTE), other: under(OTHER_NOTE) };
+};
+
+describe.each([
+  ["install.sh", false, "--force"],
+  ["install.ps1", true, "-Force"],
+] as const)("%s and names", (_, ps, force) => {
+  const only = it.skipIf(ps && !pwshPresent);
+
+  only("names every old file of Lite's in both places, says how to tell it, and deletes none", async () => {
+    const [cwd, home] = [await tmp("proj"), await tmp("home")];
+    const roots = [join(cwd, ".opencode"), join(home, ".config/opencode")];
+    for (const root of roots) await place(root, OLD_LITE);
+
+    const { stderr, exitCode } = await run(repoRoot, { cwd, home, ps });
+
+    expect(exitCode).toBe(0);
+    expect(noted(stderr, cwd).old.slice(0, 4)).toEqual(Object.keys(OLD_LITE).map((path) => `.opencode/${path}`));
+    expect(noted(stderr, home).old.slice(4)).toEqual(Object.keys(OLD_LITE).map((path) => `.config/opencode/${path}`));
+    expect(stderr).not.toContain(OTHER_NOTE);
+    expect(stderr).toContain("Lite's old files name stride-opencode-lite in their text,\nand the full plugin's files do not.");
+    for (const root of roots) for (const [path, text] of Object.entries(OLD_LITE)) expect(await readFile(join(root, path), "utf8")).toBe(text);
+  });
+
+  only("an old task-explorer.md that is Lite's and one that is the full plugin's are named differently, and neither is deleted", async () => {
+    const [cwd, home] = [await tmp("proj"), await tmp("home")];
+    const [project, settings] = [join(cwd, ".opencode/agents/task-explorer.md"), join(home, ".config/opencode/agents/task-explorer.md")];
+    await place(cwd, { ".opencode/agents/task-explorer.md": OLD_LITE["agents/task-explorer.md"] });
+    await place(home, { ".config/opencode/agents/task-explorer.md": FULL_PLUGINS });
+
+    const { stderr } = await run(repoRoot, { cwd, home, ps, args: [force] });
+
+    expect(noted(stderr, cwd).old).toEqual([".opencode/agents/task-explorer.md"]);
+    expect(noted(stderr, home).other).toEqual([".config/opencode/agents/task-explorer.md"]);
+    expect(await readFile(project, "utf8")).toBe(OLD_LITE["agents/task-explorer.md"]);
+    expect(await readFile(settings, "utf8")).toBe(FULL_PLUGINS);
+  });
+
+  only("an install and an update with no old files print nothing about them", async () => {
+    const first = await run(repoRoot, { ps });
+    const update = await run(repoRoot, { cwd: first.cwd, home: first.home, ps, args: [force] });
+    for (const { stderr, exitCode } of [first, update]) {
+      expect(exitCode).toBe(0);
+      expect(stderr).not.toContain(OLD_NOTE);
+      expect(stderr).not.toContain(OTHER_NOTE);
+      expect(stderr).not.toContain("To tell them apart");
+    }
+  });
+
+  only("an old agent file the person has edited is named and kept, also one rewritten beyond recognition", async () => {
+    const cwd = await tmp("proj");
+    const edited = `${OLD_LITE["agents/task-reviewer.md"]}\nMY OWN RULE\n`;
+    await place(join(cwd, ".opencode"), { "agents/task-reviewer.md": edited, "commands/init.md": "MY OWN INIT\n" });
+
+    const { stderr } = await run(repoRoot, { cwd, ps, args: [force] });
+
+    expect(noted(stderr, cwd)).toEqual({ old: [".opencode/agents/task-reviewer.md"], other: [".opencode/commands/init.md"] });
+    expect(stderr).toContain("If you changed one, copy your\nchange to the new file.");
+    expect(await readFile(join(cwd, ".opencode/agents/task-reviewer.md"), "utf8")).toBe(edited);
+    expect(await readFile(join(cwd, ".opencode/commands/init.md"), "utf8")).toBe("MY OWN INIT\n");
+  });
+
+  it.skipIf((ps && !pwshPresent) || process.getuid?.() === 0)("an old file that cannot be read is named as such, and kept", async () => {
+    const cwd = await tmp("proj");
+    const path = join(cwd, ".opencode/agents/task-explorer.md");
+    await place(cwd, { ".opencode/agents/task-explorer.md": OLD_LITE["agents/task-explorer.md"] });
+    await chmod(path, 0o000);
+
+    const { stderr, exitCode } = await run(repoRoot, { cwd, ps });
+
+    await chmod(path, 0o600);
+    expect(exitCode).toBe(0);
+    expect(noted(stderr, cwd)).toEqual({ old: [], other: [".opencode/agents/task-explorer.md (could not be read)"] });
+    expect(await readFile(path, "utf8")).toBe(OLD_LITE["agents/task-explorer.md"]);
+  });
+
+  only("refuses to replace a person's own agent that already has one of the new names", async () => {
+    const cwd = await tmp("proj");
+    const theirs = ".opencode/agents/stride-opencode-lite-task-explorer.md";
+    await place(cwd, { [theirs]: "MY OWN AGENT\n" });
+
+    const { stderr, exitCode } = await run(repoRoot, { cwd, ps });
+
+    expect(exitCode).not.toBe(0);
+    expect(stderr).toContain("refusing to overwrite");
+    expect(stderr).toContain("agents/stride-opencode-lite-task-explorer.md");
+    expect(await readFile(join(cwd, theirs), "utf8")).toBe("MY OWN AGENT\n");
+    expect(existsSync(join(cwd, ".opencode/skills"))).toBe(false);
+  });
+
+  only("and the full plugin leave each other's files alone in one folder, in either order", async () => {
+    const theirs = { "agents/task-explorer.md": FULL_PLUGINS, "agents/task-reviewer.md": FULL_PLUGINS, "commands/create-goals.md": "Theirs\n", "skills/stride-workflow/SKILL.md": "Theirs\n" };
+    const cwd = await tmp("proj");
+    const dest = join(cwd, ".opencode");
+    await place(dest, theirs);
+    const { exitCode } = await run(repoRoot, { cwd, ps });
+    expect(exitCode).toBe(0);
+    for (const [path, text] of Object.entries(theirs)) expect(await readFile(join(dest, path), "utf8")).toBe(text);
+    // The other order: the full plugin's files are written over whatever is there.
+    const second = await run(repoRoot, { ps });
+    const other = join(second.cwd, ".opencode");
+    const ours = await installedPaths(other);
+    expect(ours).toContain("agents/stride-opencode-lite-task-explorer.md");
+    await place(other, theirs);
+    for (const path of ours) expect({ path, same: await sameBytes(join(repoRoot, path), join(other, path)) }).toEqual({ path, same: true });
+  });
 });

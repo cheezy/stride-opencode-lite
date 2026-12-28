@@ -272,37 +272,43 @@ requirements directory and `docs/implementation/PENDING` for the output base.
 
 | File | Mention | Mode | Temp | Tool grants | Purpose |
 |---|---|---|---|---|---|
-| `agents/create-decomposer.md` | `@create-decomposer` | subagent | 0.3 | *none* | Turns a prompt plus requirements text into a structured decomposition, inline only |
-| `agents/task-explorer.md` | `@task-explorer` | subagent | 0.2 | read, grep, glob, edit, write | Enriches a task file with codebase context, writing an `## Exploration Report` into it |
-| `agents/task-reviewer.md` | `@task-reviewer` | subagent | 0.2 | read, grep, glob, bash, edit, write | Reviews a diff against a task file, writing a `## Review Report` into it |
+| `agents/stride-opencode-lite-create-decomposer.md` | `@stride-opencode-lite-create-decomposer` | subagent | 0.3 | *none* | Turns a prompt plus requirements text into a structured decomposition, inline only |
+| `agents/stride-opencode-lite-task-explorer.md` | `@stride-opencode-lite-task-explorer` | subagent | 0.2 | read, grep, glob, edit, write | Enriches a task file with codebase context, writing an `## Exploration Report` into it |
+| `agents/stride-opencode-lite-task-reviewer.md` | `@stride-opencode-lite-task-reviewer` | subagent | 0.2 | read, grep, glob, bash, edit, write | Reviews a diff against a task file, writing a `## Review Report` into it |
+
+### Names
+
+**Every agent's name starts with `stride-opencode-lite-`, like every skill's.** The
+full plugin, stride-opencode, ships agents called task-explorer and task-reviewer
+that do another job. While ours had the same names, ours could answer its workflow.
+The command `stride-lite-init` has its name because `init` replaced OpenCode's own
+`/init`. `test/names.test.ts` holds the names that are taken. The installers name
+the files that earlier versions left under the old names, and delete none.
 
 ### `@mention` dispatch
 
-Agents are invoked by `@mention` — `@task-explorer`, `@task-reviewer`,
-`@create-decomposer` — using the bare filename stem. The full OpenCode plugin
-documents the same convention (its README names `.opencode/agents/` and gives
-`@task-explorer` as the example form), and its tool mapping records `Agent` →
-`@agent-name`.
+Agents are invoked by `@mention`, using the filename stem, such as
+`@stride-opencode-lite-task-explorer`. The full OpenCode plugin documents the same
+convention for OpenCode 1.
 
-**Agent mentions are a separate namespace from the hook-trigger skill names, and
-mentioning an agent fires no hook.** The trigger table above keys on skill
-activation because an `@mention` emits no `tool.execute.*` event at all — that is
-the whole reason the trigger had to be chosen rather than translated. Naming an
-agent file after a trigger skill would therefore buy no wiring while strongly
-implying it does, so the two namespaces are kept deliberately distinct.
+**Two agents have the names that the hook triggers watch for, and mentioning one
+still fires no hook.** The trigger table above keys on the activation of a *skill*
+with that name, because an `@mention` emits no `tool.execute.*` event at all — that
+is the whole reason the trigger had to be chosen rather than translated. The shared
+name buys no wiring by itself.
 
 ### The tool grants
 
 The grants are the security boundary of this layer, and each is asserted by a
 test rather than left to review:
 
-- **`create-decomposer` gets nothing** — an explicit all-`false` map for all six
+- **`stride-opencode-lite-create-decomposer` gets nothing** — an explicit all-`false` map for all six
   keys, not an omitted `tools:` key. stride-lite asserts this agent's lack of
   access in prose only; declaring it here makes it enforceable. The explicit form
   is also the safe branch under an open question: if an omitted key means
   "inherit the default set", omission would silently hand the agent everything
   with no visible symptom, whereas all-`false` is correct either way.
-- **`task-explorer` has no `bash`.** It cannot execute anything *directly* — and
+- **`stride-opencode-lite-task-explorer` has no `bash`.** It cannot execute anything *directly* — and
   that qualifier is load-bearing. **Write access is itself an escalation
   primitive, and this repository ships the sink.** `routeAfter` in `src/index.ts`
   fires on any `edit`/`write` whose basename is `goal.md` and whose arguments
@@ -329,7 +335,7 @@ test rather than left to review:
   so either agent may edit another markdown file, such as this one. An agent that
   is not this plugin's has the limits its own definition gives it. The README's
   security model says so.
-- **`task-reviewer`'s `bash` is the only DIRECT execution path in the agent
+- **`stride-opencode-lite-task-reviewer`'s `bash` is the only DIRECT execution path in the agent
   layer.** It is bounded twice over. In the body, by an explicit prohibition list
   with a closed allow list — "read-only git" is not a safe class, because
   `git -c core.pager=…`, `git bisect run`, `git fetch ext::…`,
@@ -485,8 +491,8 @@ command. Both stages have negative controls, in-script and in the wrapper.
 ### Known gaps
 
 - **The manual test is owed.** `bun run test:host` shows that both OpenCode
-  versions list these skills and give three of the four (all but init) to a
-  scripted model that asks for them by name. Nothing here establishes that the
+  versions list the four skills and give each of them to a scripted model that
+  asks for it by name. Nothing here establishes that the
   activation descriptions route the intended prompts, or that create-goal and
   create-task do not collide: that needs a real model.
 - **The byte-identity promise is unconfirmed against a live run.** The checks
@@ -541,7 +547,7 @@ command. Both stages have negative controls, in-script and in the wrapper.
 |---|---|---|
 | `commands/create-goal.md` | `stride-opencode-lite-create-goal` | `<prompt> [--requirements-dir <path>] [--output-dir <path>]` |
 | `commands/create-task.md` | `stride-opencode-lite-create-task` | `<prompt> [--requirements-dir <path>] [--output-dir <path>]` |
-| `commands/init.md` | `stride-opencode-lite-init` | `[--force]` |
+| `commands/stride-lite-init.md` | `stride-opencode-lite-init` | `[--force]` |
 
 **Commands are thin shells, and that boundary is the point.** A command parses
 `$ARGUMENTS`, activates its skill, and surfaces the skill's stdout. It holds no
@@ -674,13 +680,9 @@ task owns them.
 
 **Assumptions that task owes a reconciliation.** The agent bodies now name
 `stride-opencode-lite-create-goal` and `stride-opencode-lite-create-task`, whose
-real names a later task fixes; and `task-reviewer` cites a workflow-skill step
+real names a later task fixes; and `stride-opencode-lite-task-reviewer` cites a workflow-skill step
 that does not exist yet, though the rule it cites is spelled out inline where it
-is used, so nothing is lost while the citation dangles. The agents' several
-`v0.6.0` citations are stride-lite release numbers with no referent in this
-plugin (which is at `0.0.0` with an unreleased changelog); they are attributed to
-stride-lite inline rather than renumbered, since they are accurate citations of
-the source.
+is used, so nothing is lost while the citation dangles.
 
 stride-lite's `lib/` also contains `select_workflow_branch.md`. It is **not**
 part of this set. It is consumed by the workflow orchestrator skill, and in

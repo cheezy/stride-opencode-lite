@@ -73,12 +73,10 @@ if (-not (Test-Path (Join-Path $Src 'package.json')) -or
 
 # $env:USERPROFILE on Windows, $HOME elsewhere. The fallback is what the macOS
 # pwsh run exercises — the Windows branch is NOT covered by any test here.
-if ($Global) {
-  $homeDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
-  $DestRoot = Join-Path (Join-Path $homeDir '.config') 'opencode'
-} else {
-  $DestRoot = Join-Path (Get-Location).Path '.opencode'
-}
+$homeDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
+$GlobalRoot = Join-Path (Join-Path $homeDir '.config') 'opencode'
+$ProjectRoot = Join-Path (Get-Location).Path '.opencode'
+$DestRoot = if ($Global) { $GlobalRoot } else { $ProjectRoot }
 
 # Enumerated from the source, never hard-coded: a literal list goes stale the
 # first time a skill is added.
@@ -288,4 +286,50 @@ if (-not $registered) {
   [Console]::Error.WriteLine('    { "plugins": ["github:cheezy/stride-opencode-lite"] }    (OpenCode 2)')
   [Console]::Error.WriteLine("")
   [Console]::Error.WriteLine("See README.md. (If you registered it elsewhere, ignore this.)")
+}
+
+# --- Advisory: files that an earlier version of Lite left behind ---------
+# The same note as install.sh's, which says why. Named only, NEVER deleted.
+$oldNames = [ordered]@{
+  'agents/task-explorer.md'     = 'You are the stride-opencode-lite task-explorer:'
+  'agents/task-reviewer.md'     = 'You are the stride-opencode-lite task-reviewer:'
+  'agents/create-decomposer.md' = '`stride-opencode-lite-create-goal`'
+  'commands/init.md'            = 'skills/stride-opencode-lite-init/SKILL.md'
+}
+$oldLite = @()
+$notLite = @()
+foreach ($root in @($ProjectRoot, $GlobalRoot)) {
+  foreach ($rel in $oldNames.Keys) {
+    $file = Join-Path $root ($rel -replace '/', [IO.Path]::DirectorySeparatorChar)
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { continue }
+    try { $text = [IO.File]::ReadAllText($file) } catch { $notLite += "$file (could not be read)"; continue }
+    if ($text.Contains($oldNames[$rel])) {
+      $oldLite += $file
+    } else {
+      $notLite += $file
+    }
+  }
+}
+if ($oldLite.Count -gt 0) {
+  [Console]::Error.WriteLine("")
+  [Console]::Error.WriteLine("install.ps1: NOTE - an earlier version of Lite left these files, which this")
+  [Console]::Error.WriteLine("version does not use. Nothing was deleted:")
+  [Console]::Error.WriteLine("")
+  foreach ($f in $oldLite) { [Console]::Error.WriteLine("  $f") }
+  [Console]::Error.WriteLine("")
+  [Console]::Error.WriteLine("While they are there, they can take the place of the full stride-opencode")
+  [Console]::Error.WriteLine("plugin's agents and of OpenCode's own /init. If you changed one, copy your")
+  [Console]::Error.WriteLine("change to the new file. Then delete them.")
+}
+if ($notLite.Count -gt 0) {
+  [Console]::Error.WriteLine("")
+  [Console]::Error.WriteLine("install.ps1: NOTE - these files have a name that Lite once used, but were not")
+  [Console]::Error.WriteLine("recognized as Lite's. Keep them if they are the full plugin's or your own:")
+  [Console]::Error.WriteLine("")
+  foreach ($f in $notLite) { [Console]::Error.WriteLine("  $f") }
+}
+if ($oldLite.Count + $notLite.Count -gt 0) {
+  [Console]::Error.WriteLine("")
+  [Console]::Error.WriteLine("To tell them apart: Lite's old files name stride-opencode-lite in their text,")
+  [Console]::Error.WriteLine("and the full plugin's files do not.")
 }

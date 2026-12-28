@@ -82,8 +82,8 @@ Wrote .stride_lite.md to the current directory.
 
 Open the file and fill in the four sections:
   - ## email — your contact email
-  - ## before_task — the shell commands you want to run before starting each task (auto-fired by the OpenCode harness before each task-explorer dispatch; blocking — the handler throws, which aborts the tool call)
-  - ## after_task — the shell commands you want to run after each task's implementation (auto-fired by the OpenCode harness before each task-reviewer dispatch; blocking — the handler throws, which aborts the tool call)
+  - ## before_task — the shell commands you want to run before starting each task (auto-fired by the OpenCode harness before each stride-opencode-lite-task-explorer dispatch; blocking — the handler throws, which aborts the tool call)
+  - ## after_task — the shell commands you want to run after each task's implementation (auto-fired by the OpenCode harness before each stride-opencode-lite-task-reviewer dispatch; blocking — the handler throws, which aborts the tool call)
   - ## after_goal — the shell commands you want to run when the final task in a goal completes (auto-fired by the OpenCode harness after the goal-level Completion Summary is written; advisory)
 
 The hook sections are executed automatically by the OpenCode harness via this plugin's `src/index.ts` at the corresponding lifecycle points. The format mirrors the full Stride plugin's .stride.md so your snippets transfer across plugins.
@@ -156,7 +156,7 @@ If you catch yourself thinking any of these, stop: this skill writes one file an
 - "They ran this from `apps/web/` — they obviously meant the repo root."
 - "They don't use `after_goal`, so I'll leave that section out."
 - "I'll reorder the sections to put `email` last; nothing parses by position."
-- "The create commands should really require `init` first — I'll say so."
+- "The create commands should really require `/stride-lite-init` first — I'll say so."
 - "I'll check that the email address resolves before I write the file."
 
 **All of these mean: write the template, print the message, exit.** Hook execution belongs to the OpenCode harness via `src/index.ts`; running a section here either doubles its side effects or removes the the thrown error that was the whole point of it.
@@ -166,7 +166,7 @@ If you catch yourself thinking any of these, stop: this skill writes one file an
 | Excuse | Reality | Consequence |
 |---|---|---|
 | "I just scaffolded `.stride_lite.md` — I'll run the `## before_task` block once to prove it works." | This skill is a **pure scaffolder**: write the file, print the message, exit. The OpenCode harness fires the sections from `src/index.ts` at the real lifecycle intercept points. | The section runs **twice** — once by your hand and once when the harness fires it on the real dispatch — so an `## after_goal` that tags a release, deploys, or posts a notification does all of it twice, and neither run knows about the other. |
-| "The harness fires `## after_task` anyway — running it here is the same thing, just earlier." | `before_task` and `after_task` are **blocking `tool.execute.before`** hooks. Their entire value is the the thrown error that stops the dispatch. | Run by hand, a non-zero exit is a message on your screen and nothing more: the `stride-lite:task-reviewer` dispatch it was supposed to block proceeds, so the gate never fires at all. The failure mode is not "ran twice" but "never ran". |
+| "The harness fires `## after_task` anyway — running it here is the same thing, just earlier." | `before_task` and `after_task` are **blocking `tool.execute.before`** hooks. Their entire value is the the thrown error that stops the dispatch. | Run by hand, a non-zero exit is a message on your screen and nothing more: the `stride-opencode-lite-task-reviewer` dispatch it was supposed to block proceeds, so the gate never fires at all. The failure mode is not "ran twice" but "never ran". |
 | "`.stride_lite.md` already exists but it's probably still the default template — I'll pass `--force` and rewrite it." | With `--force` the target is removed before the write. Without it the skill refuses and exits non-zero pointing at the flag. | The user's filled-in `## before_task`, `## after_task` and `## after_goal` — their test command, their deploy step, their contact address — are deleted with no prompt, no backup and no diff, and the skill prints its ordinary success message on top. |
 | "The user ran this from a subdirectory — they clearly meant the repo root, so I'll resolve up to it." | The target is exactly `./.stride_lite.md` relative to the cwd at invocation: no `../`, no `$HOME`, no canonicalization, no symlink following. | In a monorepo or a nested checkout the root you resolve to is a directory the user never named, and a `.stride_lite.md` already sitting there — with somebody else's `## after_task` in it — is the file you are about to collision-check and, under `--force`, delete. |
 | "The user has no goal-completion command — I'll leave `## after_goal` out of the scaffold." | The template contract is exact and ordered: `## email`, `## before_task`, `## after_task`, `## after_goal`. An empty fenced `bash` block is the intended no-op shape for an unused hook. | `test/smoke.sh` byte-diffs this template against its own copy, so the suite goes red immediately — and the user never discovers `after_goal` exists, because the scaffold is the only place it is ever named to them. |

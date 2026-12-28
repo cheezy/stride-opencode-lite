@@ -177,7 +177,7 @@ describe("test/smoke.sh", () => {
     // goes red rather than trusting that it ran: the label assertion above only
     // shows the stage reported, not that it can fail.
     const commands = await treeCopy("commands");
-    const target = join(commands, "init.md");
+    const target = join(commands, "stride-lite-init.md");
     const source = await Bun.file(target).text();
     await Bun.write(
       target,

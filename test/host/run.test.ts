@@ -496,8 +496,8 @@ test("names that OpenCode lists late are waited for, and ones that never come ar
   const late = { list: async (kind: keyof typeof LISTED) => (++looks > 6 ? LISTED[kind] : []) };
   expect(await unlisted(late, "/project", 5000, AbortSignal.timeout(5000))).toEqual([]);
   expect(looks).toBe(9);
-  const never = { list: async (kind: keyof typeof LISTED) => LISTED[kind].filter((name) => name !== "init") };
-  expect(await unlisted(never, "/project", 150, AbortSignal.timeout(5000))).toEqual(["OpenCode does not list the command init"]);
+  const never = { list: async (kind: keyof typeof LISTED) => LISTED[kind].filter((name) => name !== "stride-lite-init") };
+  expect(await unlisted(never, "/project", 150, AbortSignal.timeout(5000))).toEqual(["OpenCode does not list the command stride-lite-init"]);
 });
 
 describe("a case", () => {
@@ -643,10 +643,32 @@ describe("a case", () => {
     expect(wrong("hk-tools", { agents })).toEqual([expect.stringContaining("the agents that worked: expected")]);
   });
 
-  test("of the full plugin beside Lite needs the full plugin's own agent", () => {
-    expect(wrong("hk-beside", { agents: [worked(EXPLORER, { system: "You are the explorer of the full Stride plugin." })] })).toEqual([]);
-    expect(wrong("hk-beside", { agents: [worked(EXPLORER, { system: "You explore." })] })).toHaveLength(1);
-    expect(wrong("hk-beside", {})).toHaveLength(1);
+  test("of the full plugin beside Lite needs each plugin's own agent", () => {
+    const [full, lite] = ["You are the explorer of the full Stride plugin.", readFileSync(join(REPO, `agents/${EXPLORER}.md`), "utf8")];
+    for (const [install, key] of [["project", "hk-beside"], ["global", "hk-within"]] as const) {
+      const systems = (...all: string[]) => wrong(key, { agents: all.map((system) => worked("", { system })) });
+      expect(systems(full, lite)).toEqual([]);
+      expect(systems(lite, lite)).toEqual(["task-explorer did not get its own text"]);
+      expect(systems(full, full)).toEqual([`${EXPLORER} did not get its own text`]);
+      expect(systems()).toHaveLength(2);
+      expect(casesOf(install).map((tested) => tested.key)).toContain(key);
+    }
+  });
+
+  test("of /stride-lite-init needs the skill's whole template in the project's file", () => {
+    const project = mkdtempSync(join(tmpdir(), "host-init-test-"));
+    try {
+      const skill = readFileSync(join(REPO, "skills/stride-opencode-lite-init/SKILL.md"), "utf8");
+      const template = skill.slice(skill.indexOf("````markdown\n") + 13, skill.indexOf("\n````\n") + 1);
+      expect(template).toStartWith("# Stride Lite Configuration\n");
+      expect(template.match(/^## .+$/gm)).toEqual(["## email", "## before_task", "## after_task", "## after_goal"]);
+      writeFileSync(join(project, ".stride_lite.md"), template);
+      expect(wrong("hk-init", { project })).toEqual([]);
+      writeFileSync(join(project, ".stride_lite.md"), template.replace("## after_goal", "## later"));
+      expect(wrong("hk-init", { project })).toEqual([".stride_lite.md does not hold the template"]);
+    } finally {
+      rmSync(project, { recursive: true });
+    }
   });
 
   test("of OpenCode's own /init needs OpenCode's text, and tells Lite's from any other", () => {

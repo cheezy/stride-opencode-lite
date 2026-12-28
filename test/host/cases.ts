@@ -14,12 +14,12 @@ const withoutFrontmatter = (text: string) => text.replace(/^---\n[\s\S]*?\n---\n
 
 /** What a person must find in OpenCode after an install. */
 export const LISTED: Record<Kind, string[]> = {
-  command: ["create-goal", "create-task", "init"],
-  agent: ["create-decomposer", "task-explorer", "task-reviewer"],
+  command: ["create-goal", "create-task", "stride-lite-init"],
+  agent: ["stride-opencode-lite-create-decomposer", "stride-opencode-lite-task-explorer", "stride-opencode-lite-task-reviewer"],
   skill: ["stride-opencode-lite-create-goal", "stride-opencode-lite-create-task", "stride-opencode-lite-init", "stride-opencode-lite-workflow"],
 };
 const [DECOMPOSER, EXPLORER, REVIEWER] = LISTED.agent;
-const [CREATE_GOAL, CREATE_TASK, , WORKFLOW] = LISTED.skill;
+const [CREATE_GOAL, CREATE_TASK, INIT, WORKFLOW] = LISTED.skill;
 
 /** A fault that a later task fixes: its case has to fail, and only in this way. */
 export interface Known {
@@ -28,7 +28,6 @@ export interface Known {
   /** What every problem of the case looks like while the fault is there. */
   because: RegExp;
 }
-const NAMES = "Give the Lite agents and the init command names that clash with nothing";
 const LIMITS = "Let the Lite reviewer read the changes, and give each agent only the tools it needs";
 const TRIGGERS = "Run before_task and after_task when the Lite explorer and reviewer start";
 const STARTS = "Say how the Lite skills start their agents in OpenCode 1 and OpenCode 2";
@@ -78,9 +77,9 @@ export function makeProject(project: string, env: Record<string, string>, hooks:
 /** What the first line of the full plugin's explorer stands for here. */
 const FULL_PLUGIN = "You are the explorer of the full Stride plugin.";
 const FULL_PLUGIN_AGENT = "task-explorer";
-/** Puts an agent of the full plugin, stride-opencode, into OpenCode's settings folder. */
-export const installFullPlugin = (settings: string) =>
-  write(join(settings, `agents/${FULL_PLUGIN_AGENT}.md`), `---\ndescription: The full plugin's explorer\nmode: subagent\n---\n\n${FULL_PLUGIN}\n`);
+/** Puts an agent of the full plugin, stride-opencode, into OpenCode's settings folder or a project's `.opencode`. */
+export const installFullPlugin = (folder: string) =>
+  write(join(folder, `agents/${FULL_PLUGIN_AGENT}.md`), `---\ndescription: The full plugin's explorer\nmode: subagent\n---\n\n${FULL_PLUGIN}\n`);
 
 // --- Steps ---
 
@@ -247,7 +246,7 @@ const command = (name: string, args: string): Case => {
 const COMMANDS = [
   command("create-goal", `Add "news" for Ada's shop --output-dir docs/made-up`),
   command("create-task", `Mend the 50% sum & the 'total' --requirements-dir docs/needs`),
-  command("init", "--force"),
+  command("stride-lite-init", "--force"),
 ];
 
 const mark: Case = {
@@ -498,20 +497,24 @@ const tools: Case = {
   known: () => ({ task: LIMITS, because: /^\S+ is (offered tools it does not need|not offered the shell it needs)/ }),
 };
 
-const beside: Case = {
-  name: "the full plugin's task-explorer is still its own beside Lite's agents",
-  key: "hk-beside",
-  typed: message("hk-beside"),
+/** Both plugins installed, each in the place that the other one is not in. */
+const beside = (key: string, place: string): Case => ({
+  name: `with the full plugin installed ${place} too, its task-explorer and Lite's explorer are each their own`,
+  key,
+  typed: message(key),
   play: () => ({
-    agents: { [FULL_PLUGIN_AGENT]: answers },
+    agents: { [FULL_PLUGIN_AGENT]: answers, [EXPLORER]: answers },
     *main() {
-      yield* dispatch(FULL_PLUGIN_AGENT, "hk-beside");
+      yield* dispatch(FULL_PLUGIN_AGENT, key);
+      yield* dispatch(EXPLORER, key);
       return "finished";
     },
   }),
-  check: ({ playing: { agents } }) => (agents[0]?.system.includes(FULL_PLUGIN) ? [] : [`${FULL_PLUGIN_AGENT} is Lite's, not the full plugin's`]),
-  known: () => ({ task: NAMES, because: /^task-explorer is Lite's, not the full plugin's$/ }),
-};
+  check: ({ playing: { agents } }) =>
+    [FULL_PLUGIN, withoutFrontmatter(inRepo(`agents/${EXPLORER}.md`)).split("\n")[0]].flatMap((text, i) =>
+      agents[i]?.system.includes(text) ? [] : [`${[FULL_PLUGIN_AGENT, EXPLORER][i]} did not get its own text`],
+    ),
+});
 
 const ownInit: Case = {
   name: "OpenCode's own /init is still there",
@@ -526,7 +529,25 @@ const ownInit: Case = {
     if (received.includes(HOOK_FILE)) return ["/init is Lite's, not OpenCode's own"];
     return received.includes("AGENTS.md") ? [] : [`/init is not OpenCode's own: ${received.slice(0, 200)}`];
   },
-  known: () => ({ task: NAMES, because: /^\/init is Lite's, not OpenCode's own$/ }),
+};
+
+/** The template in the init skill's text. */
+const template = (text: string) => /^````markdown\n([\s\S]*?)^````$/m.exec(text)?.[1] ?? "";
+
+const initWrites: Case = {
+  name: "/stride-lite-init's skill can be followed until .stride_lite.md holds its template",
+  key: "hk-init",
+  typed: { command: "stride-lite-init", args: "--force hk-init" },
+  play: ({ project }) => ({
+    *main() {
+      const text = yield* skill(INIT);
+      yield { do: "shell", command: `FORCE=1\n${blockWith(text, 'TARGET=".stride_lite.md"')}` };
+      if (existsSync(join(project, HOOK_FILE))) throw new Error("the skill's command did not remove the old file");
+      yield* writes(join(project, HOOK_FILE), template(text));
+      return "finished";
+    },
+  }),
+  check: ({ project }) => (readFileSync(join(project, HOOK_FILE), "utf8") === template(inRepo(`skills/${INIT}/SKILL.md`)) ? [] : [`${HOOK_FILE} does not hold the template`]),
 };
 
 const starts: Case = {
@@ -585,7 +606,7 @@ export type Install = "project" | "global" | "elsewhere";
 
 /** The cases worked after an install, in this order. */
 export const casesOf = (install: Install): Case[] =>
-  ({ project: [...COMMANDS, mark, waiting, loads, unfinished, checked, goal, reviews, limits, hookFileKept, tools, beside, ownInit, starts], global: [twice, helpers], elsewhere: [absent] })[install];
+  ({ project: [...COMMANDS, mark, waiting, loads, unfinished, checked, goal, reviews, limits, hookFileKept, tools, beside("hk-beside", "for all projects"), ownInit, initWrites, starts], global: [twice, beside("hk-within", "in the project"), helpers], elsewhere: [absent] })[install];
 
 /** What is wrong with a case: with its script, with a prompt it met, and what its own check finds. */
 export const problemsOf = (tested: Case, left: Left): string[] => {

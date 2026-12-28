@@ -146,7 +146,15 @@ the check prints nothing, OpenCode may still use its copy of one of them:
    `.opencode/plugins/`, so name it in the settings.
 3. **Copy the skills, agents and commands again** from the same version, as in
    Step 2 with `--force`. OpenCode never updates those files.
-4. **Restart OpenCode and run the check above.**
+4. **Delete the old agents and the old init command.** Earlier versions installed
+   `agents/task-explorer.md`, `agents/task-reviewer.md`,
+   `agents/create-decomposer.md` and `commands/init.md`. While they are there,
+   they can take the place of the full plugin's agents and of OpenCode's own
+   `/init`. The installer looks in the project's `.opencode` and in
+   `~/.config/opencode`, names each file it finds, and deletes none. Keep the full
+   plugin's `task-explorer.md` and `task-reviewer.md`: Lite's old files name
+   `stride-opencode-lite` in their text, and the full plugin's do not.
+5. **Restart OpenCode and run the check above.**
 
 Name the plugin once. If your project's settings and your own name it in two ways,
 such as a clone and the GitHub address, only one of the two copies runs a section,
@@ -168,12 +176,11 @@ them by relative path. That is **not** an OpenCode discovery path, and whether
 the reference resolves from there in a live session is untested — see the Known
 gaps in [AGENTS.md](AGENTS.md).
 
-**A note on names.** The skill directories are namespaced, but the agent and
-command filenames are not: `task-explorer.md`, `task-reviewer.md`,
-`create-goal.md` and `init.md` are generic, and the full
-[`stride-opencode`](https://github.com/cheezy/stride-opencode) plugin ships
-agents with two of the same filenames. Prefer a project-local install when both
-plugins are in play, and read the collision list if the installer refuses.
+**A note on names.** Every skill and agent of this plugin has a name that starts
+with `stride-opencode-lite-`, and its init command is `/stride-lite-init`. So it
+can be installed beside the full
+[`stride-opencode`](https://github.com/cheezy/stride-opencode) plugin, each of
+them in the project or for all projects, and OpenCode keeps its own `/init`.
 
 **What is not installed**, deliberately: `fixtures/` (a test corpus pinned to
 stride-lite, with no runtime role), `src/` (the plugin itself, loaded by
@@ -199,17 +206,18 @@ Agents are dispatched by `@mention`, not by tool call:
 
 | Agent | Role | Tool grants |
 |---|---|---|
-| `@create-decomposer` | Turns a prompt plus requirements into the goal/task structure | No file or shell access at all — it reasons over what it is given |
-| `@task-explorer` | Reads the codebase before a task is implemented | read, grep, glob, edit, write; **no bash** |
-| `@task-reviewer` | Reviews a finished task against its own acceptance criteria | All six, with bash restricted to five read-only git invocations |
+| `@stride-opencode-lite-create-decomposer` | Turns a prompt plus requirements into the goal/task structure | No file or shell access at all — it reasons over what it is given |
+| `@stride-opencode-lite-task-explorer` | Reads the codebase before a task is implemented | read, grep, glob, edit, write; **no bash** |
+| `@stride-opencode-lite-task-reviewer` | Reviews a finished task against its own acceptance criteria | All six, with bash restricted to five read-only git invocations |
 
 **Mentioning an agent fires no hook.** `@mention` dispatch emits no
 `tool.execute.*` event, which is why the two blocking hook triggers below are
-dormant on this build.
+dormant on this build. They have the names of the explorer and the reviewer, but
+they watch for the activation of a *skill* with that name.
 
 ## Configuration: `.stride_lite.md`
 
-`init` writes this file at your project root. Hook commands live in it, one
+`/stride-lite-init` writes this file at your project root. Hook commands live in it, one
 fenced `bash` block per `## section` heading:
 
 ````markdown
@@ -267,15 +275,15 @@ skill, which owns all of the orchestration.
 |---|---|---|
 | `create-goal` | `stride-opencode-lite-create-goal` | `<output-dir>/<slug>/goal.md` + one `taskN.md` per child task |
 | `create-task` | `stride-opencode-lite-create-task` | `<output-dir>/tasks/<slug>.md` |
-| `init` | `stride-opencode-lite-init` | `./.stride_lite.md` |
+| `stride-lite-init` | `stride-opencode-lite-init` | `./.stride_lite.md` |
 
 ```
 create-goal Add real-time notifications for board comments
 create-goal Add notifications --requirements-dir docs/reqs --output-dir build/goals
 create-task Fix the typo in the login button label
 create-task Harden the CSV importer --requirements-dir docs/reqs
-init
-init --force
+stride-lite-init
+stride-lite-init --force
 ```
 
 ## Output layout
@@ -349,7 +357,7 @@ agents' `tools` maps and `permission` blocks.
   It becomes owed the moment this plugin gains a call that returns something worth
   reading.
 - **No `AGENTS.md` installed into your project.** The installers never write it.
-- **`init` never runs a hook section.** It writes the config file and stops;
+- **`/stride-lite-init` never runs a hook section.** It writes the config file and stops;
   running one there would execute it twice.
 - **Not published to npm.** Install it from the repository.
 

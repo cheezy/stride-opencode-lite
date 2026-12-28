@@ -259,8 +259,10 @@ async function serve(program: string, install: Install, folders: Folders, contex
     const prepareProject = (project: string, key: string) =>
       makeProject(project, env, hookFile((section) => model.hookUrl(key, section)), () => {
         if (install === "global") writeFileSync(join(project, "opencode.json"), JSON.stringify({ [host === "V1" ? "plugin" : "plugins"]: [pathToFileURL(copy).href] }));
-        if (install !== "project") return;
-        installPlugin(install, project, env);
+        // Each of the two plugins is once in the project and once for all projects.
+        if (install === "global") installFullPlugin(join(project, ".opencode"));
+        if (install === "elsewhere") return;
+        if (install === "project") installPlugin(install, project, env);
         if (host === "V1") pretendInstalled(join(project, ".opencode"));
       });
     const drive = async (over: AbortSignal) => {

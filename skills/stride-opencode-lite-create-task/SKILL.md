@@ -10,17 +10,17 @@ metadata:
 
 # stride-opencode-lite-create-task
 
-Surface skill for the single-task flow. Mirrors the orchestration shape of `stride-opencode-lite-create-goal` but produces exactly one markdown file at `<output-dir>/tasks/<slug>.md` from a single dispatch of the `create-decomposer` subagent in `mode=task`.
+Surface skill for the single-task flow. Mirrors the orchestration shape of `stride-opencode-lite-create-goal` but produces exactly one markdown file at `<output-dir>/tasks/<slug>.md` from a single dispatch of the `stride-opencode-lite-create-decomposer` subagent in `mode=task`.
 
 ## What this skill does
 
 ```
-parse_args  ->  load_requirements_dir  ->  create-decomposer (mode=task)
+parse_args  ->  load_requirements_dir  ->  stride-opencode-lite-create-decomposer (mode=task)
             ->  slugify (task title)    ->  resolve_output_path (kind=file, ext=md)
             ->  render single task markdown to <output-dir>/tasks/<slug>.md
 ```
 
-Every step routes through a `lib/` helper or the `create-decomposer` subagent — the skill itself contains no slugification, path-resolution, or arg-parsing logic of its own.
+Every step routes through a `lib/` helper or the `stride-opencode-lite-create-decomposer` subagent — the skill itself contains no slugification, path-resolution, or arg-parsing logic of its own.
 
 ## What this skill does NOT do
 
@@ -61,9 +61,9 @@ REQUIREMENTS_TEXT="$(load_requirements_dir "$REQUIREMENTS_DIR")"
 
 Non-fatal for missing directories — empty stdout when the directory does not exist. The agent handles thin or empty requirements text.
 
-### Step 3 — Dispatch create-decomposer in mode=task
+### Step 3 — Dispatch stride-opencode-lite-create-decomposer in mode=task
 
-Dispatch `create-decomposer` (defined at `agents/create-decomposer.md`) via `@create-decomposer` with:
+Dispatch `stride-opencode-lite-create-decomposer` (defined at `agents/stride-opencode-lite-create-decomposer.md`) via `@stride-opencode-lite-create-decomposer` with:
 
 | Input | Value |
 |---|---|

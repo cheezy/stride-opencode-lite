@@ -10,26 +10,26 @@ metadata:
 
 # stride-opencode-lite-create-goal
 
-Surface skill that drives the end-to-end create-goal flow for the stride-opencode-lite plugin: parse the invocation, load any requirements text, dispatch the `create-decomposer` subagent in `mode=goal`, slugify, resolve a unique output directory, and write a `goal.md` plus one `taskN.md` per child task. The output is plain markdown intended for human review — this skill never calls the Stride API.
+Surface skill that drives the end-to-end create-goal flow for the stride-opencode-lite plugin: parse the invocation, load any requirements text, dispatch the `stride-opencode-lite-create-decomposer` subagent in `mode=goal`, slugify, resolve a unique output directory, and write a `goal.md` plus one `taskN.md` per child task. The output is plain markdown intended for human review — this skill never calls the Stride API.
 
 ## What this skill does
 
 A single end-to-end run:
 
 ```
-parse_args  ->  load_requirements_dir  ->  create-decomposer (mode=goal)
+parse_args  ->  load_requirements_dir  ->  stride-opencode-lite-create-decomposer (mode=goal)
             ->  slugify (goal title)    ->  resolve_output_path (kind=dir)
             ->  render goal.md + taskN.md to <output-dir>/<slug>/
 ```
 
-Every step uses a `lib/` helper or the `create-decomposer` subagent. The skill itself contains no slugification, path-resolution, or arg-parsing logic of its own — it ONLY orchestrates.
+Every step uses a `lib/` helper or the `stride-opencode-lite-create-decomposer` subagent. The skill itself contains no slugification, path-resolution, or arg-parsing logic of its own — it ONLY orchestrates.
 
 ## What this skill does NOT do
 
 - **Never POSTs to the Stride API.** Output is plain markdown on disk. The user (or a follow-up tool) decides whether to land the goal in Stride.
 - **Never adds tasks to a goal already in Stride.** The directory describes a new goal, and submitting it creates one. Work that belongs to a goal already on the board is one `stride-opencode-lite-create-task` file per task, each submitted with `parent_goal` set to that goal's identifier. The rules are in "When the task belongs to a goal already in Stride" in `stride-opencode-lite-create-task`. That works at creation only: the API still cannot move an existing task to another goal or delete one, so a human does both in the board UI.
 - **Never overwrites an existing goal directory.** `resolve_output_path` handles collisions by suffixing `-2`, `-3`, etc.
-- **Never asks the user clarifying questions mid-flow.** The prompt and the requirements directory are the entire input. If they are insufficient, the `create-decomposer` agent makes conservative choices and documents them in `decomposition_notes`.
+- **Never asks the user clarifying questions mid-flow.** The prompt and the requirements directory are the entire input. If they are insufficient, the `stride-opencode-lite-create-decomposer` agent makes conservative choices and documents them in `decomposition_notes`.
 - **Never bypasses the lib/ helpers.** Every step routes through the helper it was designed for so that behavior is independently testable.
 
 ## Inputs
@@ -63,9 +63,9 @@ REQUIREMENTS_TEXT="$(load_requirements_dir "$REQUIREMENTS_DIR")"
 
 `load_requirements_dir` is non-fatal for missing directories — empty stdout when the directory does not exist or contains no readable files. The skill continues either way; the agent handles thin or empty requirements text.
 
-### Step 3 — Dispatch the create-decomposer subagent
+### Step 3 — Dispatch the stride-opencode-lite-create-decomposer subagent
 
-Dispatch `create-decomposer` (defined at `agents/create-decomposer.md`) by writing a prompt that begins with the mention `@create-decomposer`, supplying three inputs as labelled blocks inside that prompt:
+Dispatch `stride-opencode-lite-create-decomposer` (defined at `agents/stride-opencode-lite-create-decomposer.md`) by writing a prompt that begins with the mention `@stride-opencode-lite-create-decomposer`, supplying three inputs as labelled blocks inside that prompt:
 
 | Input | Value |
 |---|---|
@@ -73,9 +73,9 @@ Dispatch `create-decomposer` (defined at `agents/create-decomposer.md`) by writi
 | `requirements_text` | `$REQUIREMENTS_TEXT` |
 | `mode` | `goal` |
 
-`@create-decomposer` is a **prompt-level mention, not a tool call**: there is no tool result to read, the agent's reply *is* the fenced YAML, and — because a mention emits no `tool.execute.*` event — no `.stride_lite.md` hook fires on this dispatch.
+`@stride-opencode-lite-create-decomposer` is a **prompt-level mention, not a tool call**: there is no tool result to read, the agent's reply *is* the fenced YAML, and — because a mention emits no `tool.execute.*` event — no `.stride_lite.md` hook fires on this dispatch.
 
-The agent returns a **single fenced ```yaml document** matching the schema in `create-decomposer.md`. Parse the fenced YAML and reject any output that does not contain exactly one fenced `yaml` block. Required root structure for `mode=goal`:
+The agent returns a **single fenced ```yaml document** matching the schema in `stride-opencode-lite-create-decomposer.md`. Parse the fenced YAML and reject any output that does not contain exactly one fenced `yaml` block. Required root structure for `mode=goal`:
 
 ```yaml
 kind: goal
@@ -288,7 +288,7 @@ Render-time rules:
 
 - **Empty requirements directory** — `load_requirements_dir` returns the empty string; the agent decomposes from the prompt alone and notes the absence in `decomposition_notes`. Proceed.
 - **Decomposer returns 0 tasks** — validation gate fails in Step 3; surface the error and stop. Do not write a goal directory with no tasks.
-- **Decomposer returns more than 8 tasks** — validation gate fails; surface the error citing the agent's own 8-task hard cap from `create-decomposer.md`. Do not truncate silently.
+- **Decomposer returns more than 8 tasks** — validation gate fails; surface the error citing the agent's own 8-task hard cap from `stride-opencode-lite-create-decomposer.md`. Do not truncate silently.
 - **Slug collides with existing directory** — `resolve_output_path` returns `<slug>-2`, `<slug>-3`, ... The user is informed via the final stdout print.
 - **`--output-dir` points at a non-existent base** — the helper returns the candidate path; the skill `mkdir -p`s `$GOAL_DIR` in Step 5. No special handling needed.
 - **`--output-dir` is an absolute path** — supported transparently by `resolve_output_path`.
@@ -317,8 +317,8 @@ If you catch yourself thinking any of these, go back to the validation gate in S
 | Excuse | Reality | Consequence |
 |---|---|---|
 | "The decomposer left `logging_requirements` out entirely, but the template renders `- (none)` either way — I'll just render it empty." | Step 3's gate accepts an **empty list** and rejects a **missing key**. Rendering identical output from two different inputs is exactly what the gate exists to prevent. | A `taskN.md` whose author never considered logging becomes byte-identical to one who considered it and found nothing, and neither `stride-opencode-lite-workflow`'s Step 1a nor `a later enrichment pass (the task-enricher agent is not ported here)` can tell them apart afterwards, because by then the only surviving evidence is `- (none)`. |
-| "The gate wants all four operational keys present — I'll add them as empty lists so validation passes." | An empty list is the *decomposer's* answer, not yours. The gate validates the agent's output, not your patch of it. | You convert an agent contract violation into a silently well-formed goal directory, so the `create-decomposer` bug that dropped the key is never surfaced to the user who can fix the prompt, and it recurs on every goal after this one. Step 3 exists to report the agent's error, not to absorb it. |
-| "The decomposer returned 9 tasks and the ninth is tiny — I'll fold it into task 8 and write the goal." | `goal.tasks` MUST have **1 to 8** entries. Above 8 is a parser error and a stop; the cap is `create-decomposer`'s own hard rule and this skill rejects violations rather than repairing them. | `task8.md` ships with two unrelated `## Acceptance criteria` under one `Complexity:` line the decomposer sized for a single task, so `the workflow skill's branch selection` resolves a branch for half the work the file now contains — and the agent's cap violation is never reported to the person who can re-prompt it. |
+| "The gate wants all four operational keys present — I'll add them as empty lists so validation passes." | An empty list is the *decomposer's* answer, not yours. The gate validates the agent's output, not your patch of it. | You convert an agent contract violation into a silently well-formed goal directory, so the `stride-opencode-lite-create-decomposer` bug that dropped the key is never surfaced to the user who can fix the prompt, and it recurs on every goal after this one. Step 3 exists to report the agent's error, not to absorb it. |
+| "The decomposer returned 9 tasks and the ninth is tiny — I'll fold it into task 8 and write the goal." | `goal.tasks` MUST have **1 to 8** entries. Above 8 is a parser error and a stop; the cap is `stride-opencode-lite-create-decomposer`'s own hard rule and this skill rejects violations rather than repairing them. | `task8.md` ships with two unrelated `## Acceptance criteria` under one `Complexity:` line the decomposer sized for a single task, so `the workflow skill's branch selection` resolves a branch for half the work the file now contains — and the agent's cap violation is never reported to the person who can re-prompt it. |
 | "The decomposer returned zero tasks but the goal itself is well described — I'll write `goal.md` on its own." | The floor is as real as the cap: 0 entries is a parser error and a stop, and **no files are written**. | `stride-opencode-lite-workflow` hard-errors on the directory at Step 1 with "no taskN.md files", so the only artifact of the run is an unusable directory the user has to find and delete by hand. |
 | "A directory with this slug already exists from a run I aborted — I'll write into it instead of taking a `-2` suffix." | `resolve_output_path` is the only correct way to pick `$GOAL_DIR`, and it guarantees the path does not exist at the moment it returns. | You overwrite `taskN.md` files that already carry an `## Exploration Report`, a `## Review Report` and a `## Completion Summary` from a workflow drive — the only content in the tree that is not reproducible from the prompt. |
 | "The prompt is too thin to decompose well — I'll ask the user two quick questions first." | The prompt plus `--requirements-dir` are the entire input. Thin input is the decomposer's problem, and it documents its conservative choices in `decomposition_notes`. | The run blocks on a prompt the user has already walked away from, and the `## Decomposition notes` section — the reviewable record of exactly what was guessed and why — never gets written at all. |

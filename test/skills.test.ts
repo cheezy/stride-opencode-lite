@@ -10,7 +10,7 @@ import { join } from "node:path";
  * establish, and what therefore stays a known gap in AGENTS.md: that OpenCode
  * discovers `skills/` and honours this frontmatter, that the activation
  * descriptions route the intended prompts without colliding with each other,
- * that `@create-decomposer` resolves in a live session, and that the flows
+ * that `@stride-opencode-lite-create-decomposer` resolves in a live session, and that the flows
  * produce the files they describe. All of that needs a running OpenCode.
  */
 
@@ -86,12 +86,12 @@ describe("the create skills", () => {
   it.each(creates)("%s dispatches the decomposer by @mention", async (name) => {
     const source = await readSkill(name);
 
-    expect(source).toContain("@create-decomposer");
+    expect(source).toContain("@stride-opencode-lite-create-decomposer");
   });
 
   it("create-goal keeps the eight-task cap, and it agrees with the agent", async () => {
     const skill = await readSkill("stride-opencode-lite-create-goal");
-    const agent = await Bun.file(join(repoRoot, "agents/create-decomposer.md")).text();
+    const agent = await Bun.file(join(repoRoot, "agents/stride-opencode-lite-create-decomposer.md")).text();
 
     expect(skill).toContain("1 to 8");
     // The cap is stated in two places; they must not drift apart.
@@ -205,7 +205,7 @@ describe("parent_goal: adding a task to a goal already in Stride (W3321)", () =>
 
   it("the decomposer recommends no sub-goal", async () => {
     // A goal cannot contain another goal, and the server refuses one.
-    const agent = await Bun.file(join(repoRoot, "agents/create-decomposer.md")).text();
+    const agent = await Bun.file(join(repoRoot, "agents/stride-opencode-lite-create-decomposer.md")).text();
 
     expect(agent).not.toMatch(/sub-goal/i);
   });

@@ -24,7 +24,7 @@ const commandsDir = join(repoRoot, "commands");
 const COMMANDS: Record<string, string> = {
   "create-goal": "stride-opencode-lite-create-goal",
   "create-task": "stride-opencode-lite-create-task",
-  init: "stride-opencode-lite-init",
+  "stride-lite-init": "stride-opencode-lite-init",
 };
 
 const COMMAND_NOT_DO_HEADING = "## What this command does NOT do";
@@ -251,7 +251,7 @@ describe("the create commands", () => {
 
 describe("the init command", () => {
   it("documents the force flag", async () => {
-    const source = await readCommand("init");
+    const source = await readCommand("stride-lite-init");
 
     // Against the body as well as the whole file: the frontmatter description
     // already names --force, so a whole-file check alone would stand while the
@@ -262,7 +262,7 @@ describe("the init command", () => {
   });
 
   it("states that it never executes a hook section, and why", async () => {
-    const body = bodyOnly(await readCommand("init"));
+    const body = bodyOnly(await readCommand("stride-lite-init"));
 
     expect(body).toContain("Never executes the hook sections itself");
     // The reason matters: running one here would double-execute it.
@@ -273,7 +273,7 @@ describe("the init command", () => {
   });
 
   it("has no defaults table, having no defaulted flags", async () => {
-    expect(bodyOnly(await readCommand("init"))).not.toContain("## Defaults");
+    expect(bodyOnly(await readCommand("stride-lite-init"))).not.toContain("## Defaults");
   });
 });
 
@@ -282,9 +282,8 @@ describe("README", () => {
     const readme = await Bun.file(join(repoRoot, "README.md")).text();
 
     expect(readme).toContain("## Commands");
-    // Scoped to the section. Over the whole README, `toContain("init")` matches
-    // "initial", "initialise" and any prose elsewhere, so it credits a command
-    // the section never documents.
+    // Scoped to the section. Over the whole README, a name also matches prose
+    // elsewhere, so it credits a command the section never documents.
     const section = readme.split("## Commands")[1]!.split(/^## /m)[0]!;
     for (const name of Object.keys(COMMANDS)) {
       expect(section).toContain(name);
@@ -292,7 +291,7 @@ describe("README", () => {
     // A table row is not an example; require an invocation line per command.
     expect(readme).toMatch(/^create-goal /m);
     expect(readme).toMatch(/^create-task /m);
-    expect(readme).toMatch(/^init$/m);
+    expect(readme).toMatch(/^stride-lite-init$/m);
   });
 
   it("states counts that match what is on disk", async () => {

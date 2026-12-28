@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — the agents and the init command have names of their own (D578)
+
+The agents were called `task-explorer`, `task-reviewer` and `create-decomposer`, and
+the full stride-opencode plugin has agents with the first two names. With both
+installed, OpenCode kept one of each, so a workflow could start the other plugin's
+agent. The command `init` took the place of OpenCode's own `/init`.
+
+- The agents are now `stride-opencode-lite-task-explorer`,
+  `stride-opencode-lite-task-reviewer` and `stride-opencode-lite-create-decomposer`,
+  and the command is `/stride-lite-init`. The skills keep their names.
+- **After an update, delete the old files yourself:** `agents/task-explorer.md`,
+  `agents/task-reviewer.md`, `agents/create-decomposer.md` and `commands/init.md`.
+  Both installers look in the project's `.opencode` and in `~/.config/opencode`,
+  name each one they find, say how to tell Lite's from the full plugin's, and
+  delete none.
+- The workflow skill no longer describes calls to `hook-diagnostician` and
+  `task-enricher`, which are agents of the full plugin and never were Lite's.
+
 ### Fixed — neither OpenCode 1 nor OpenCode 2 loaded the plugin (D577)
 
 `package.json` named a module with constants and helpers beside the plugin, and

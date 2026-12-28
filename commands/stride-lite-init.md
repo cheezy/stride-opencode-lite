@@ -3,7 +3,7 @@ description: >-
   Scaffold a project-local `.stride_lite.md` config file in the current working directory with the canonical four sections (`## email`, `## before_task`, `## after_task`, `## after_goal`). Refuses to clobber an existing `.stride_lite.md` unless `--force` is supplied. This command never executes the hook sections — it only writes the file. Never POSTs to any API. Usage: `[--force]`.
 ---
 
-# init
+# stride-lite-init
 
 Scaffold a project-local `.stride_lite.md` in the current working directory.
 

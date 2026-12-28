@@ -1185,15 +1185,15 @@ fi
 CTRL="$WORK/commands_ctrl"
 mkdir -p "$CTRL"
 cp "$COMMANDS_DIR"/*.md "$CTRL/"
-sed -i.bak 's/Activate the `stride-opencode-lite-init` skill/Activate the `stride-opencode-lite-no-such-skill` skill/' "$CTRL/init.md"
+sed -i.bak 's/Activate the `stride-opencode-lite-init` skill/Activate the `stride-opencode-lite-no-such-skill` skill/' "$CTRL/stride-lite-init.md"
 sed -i.bak 's/^| `--output-dir` | `docs\/implementation\/PENDING` |/| `--output-dir` | `docs\/elsewhere` |/' "$CTRL/create-task.md"
 rm -f "$CTRL"/*.bak
-sed -i.bak '/^3\. Dispatch `@create-decomposer`/d' "$CTRL/create-goal.md"
+sed -i.bak '/^3\. Dispatch `@stride-opencode-lite-create-decomposer`/d' "$CTRL/create-goal.md"
 rm -f "$CTRL"/*.bak
 ctrl_skill=0
 ctrl_default=0
 ctrl_list=0
-[ -d "$SKILLS_DIR/$(sed -n 's/.*Activate the `\([a-z0-9-]*\)` skill.*/\1/p' "$CTRL/init.md" | head -1)" ] || ctrl_skill=1
+[ -d "$SKILLS_DIR/$(sed -n 's/.*Activate the `\([a-z0-9-]*\)` skill.*/\1/p' "$CTRL/stride-lite-init.md" | head -1)" ] || ctrl_skill=1
 grep -Fq '| `--output-dir` | `docs/implementation/PENDING` |' "$CTRL/create-task.md" || ctrl_default=1
 ctrl_want="$(grep -c '^### Step' "$SKILLS_DIR/stride-opencode-lite-create-goal/SKILL.md")"
 ctrl_got="$(grep -c '^[0-9]\+\. ' "$CTRL/create-goal.md")"

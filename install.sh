@@ -313,10 +313,50 @@ if [ "$REGISTERED" -eq 0 ]; then
   printf 'See README.md. (If you registered it elsewhere, ignore this.)\n' >&2
 fi
 
-# --- Advisory: name collisions with the full Stride plugin ---------------
-if [ "$MODE" = "global" ] && [ "$FORCE" -eq 1 ]; then
-  printf '\ninstall.sh: NOTE — agents/task-explorer.md and agents/task-reviewer.md are\n' >&2
-  printf 'generic names that the full stride-opencode plugin also ships. A global\n' >&2
-  printf '--force install may have overwritten its copies. Prefer a project-local\n' >&2
-  printf 'install when both plugins are in play.\n' >&2
+# --- Advisory: files that an earlier version of Lite left behind ---------
+# Lite's agents and its init command had these names before they got the
+# prefix. Such a file can still take the place of the full plugin's agent of that
+# name, or of OpenCode's own /init. Both folders are looked at, because a file in
+# either one can do that. Named only, NEVER deleted: the full plugin and a person
+# use these names too, and a person may have edited Lite's file.
+OLD_LITE=""
+NOT_LITE=""
+for root in "$PWD/.opencode" "$HOME/.config/opencode"; do
+  while IFS='|' read -r rel text; do
+    [ -f "$root/$rel" ] || continue
+    # `text` stands in that file of every released Lite version, and in none of
+    # the full plugin's.
+    if grep -qF -- "$text" "$root/$rel" 2>/dev/null; then
+      OLD_LITE="$OLD_LITE  $root/$rel
+"
+    elif [ -r "$root/$rel" ]; then
+      NOT_LITE="$NOT_LITE  $root/$rel
+"
+    else
+      NOT_LITE="$NOT_LITE  $root/$rel (could not be read)
+"
+    fi
+  done <<'EOF'
+agents/task-explorer.md|You are the stride-opencode-lite task-explorer:
+agents/task-reviewer.md|You are the stride-opencode-lite task-reviewer:
+agents/create-decomposer.md|`stride-opencode-lite-create-goal`
+commands/init.md|skills/stride-opencode-lite-init/SKILL.md
+EOF
+done
+if [ -n "$OLD_LITE" ]; then
+  printf '\ninstall.sh: NOTE — an earlier version of Lite left these files, which this\n' >&2
+  printf 'version does not use. Nothing was deleted:\n\n' >&2
+  printf '%s' "$OLD_LITE" >&2
+  printf '\nWhile they are there, they can take the place of the full stride-opencode\n' >&2
+  printf "plugin's agents and of OpenCode's own /init. If you changed one, copy your\n" >&2
+  printf 'change to the new file. Then delete them.\n' >&2
+fi
+if [ -n "$NOT_LITE" ]; then
+  printf "\ninstall.sh: NOTE — these files have a name that Lite once used, but were not\n" >&2
+  printf "recognized as Lite's. Keep them if they are the full plugin's or your own:\n\n" >&2
+  printf '%s' "$NOT_LITE" >&2
+fi
+if [ -n "$OLD_LITE$NOT_LITE" ]; then
+  printf "\nTo tell them apart: Lite's old files name stride-opencode-lite in their text,\n" >&2
+  printf "and the full plugin's files do not.\n" >&2
 fi
