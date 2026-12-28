@@ -2,6 +2,10 @@ import { describe, expect, it } from "bun:test";
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 
+import { AGENT_SECTIONS, GOAL_WRITE_TOOLS, MAX_REPORT_LENGTH, PATCH_TOOLS, START_TOOLS } from "../src/index";
+import { OVERRIDE_ENV } from "../src/gate";
+import { MAX_TAIL_BYTES, TAIL_LINES } from "../src/hook-exec";
+
 /**
  * Static shape checks for the three commands.
  *
@@ -314,12 +318,12 @@ describe("README", () => {
   it("does not claim the port is complete while gaps remain", async () => {
     // The banner overclaimed before: it listed what was in place and said
     // nothing about what was not, while AGENTS.md recorded three unported
-    // artifacts and two dormant triggers.
+    // artifacts.
     const readme = await Bun.file(join(repoRoot, "README.md")).text();
     const agents = await Bun.file(join(repoRoot, "AGENTS.md")).text();
 
     expect(readme).toContain("The port is not complete");
-    for (const gap of ["select_workflow_branch", "task-enricher", "hook-diagnostician", "dormant"]) {
+    for (const gap of ["select_workflow_branch", "task-enricher", "hook-diagnostician"]) {
       // Each gap AGENTS.md records must also be visible from the README.
       expect(agents).toContain(gap);
       expect(readme).toContain(gap);
@@ -378,50 +382,32 @@ describe("README", () => {
     }
   });
 
-  it("keeps the dormancy statement as strong as the code requires", async () => {
-    // The single easiest place to nominally pass while regressing the document:
-    // the count assertions need only the TOKEN "dormant", which survives inside
-    // a sentence saying the opposite. Assert the claim, not the word.
+  it("says in each document that a section needs a fresh marker or the variable that stands in for it", async () => {
+    for (const file of ["README.md", "AGENTS.md", "skills/stride-opencode-lite-workflow/SKILL.md"]) {
+      const text = (await Bun.file(join(repoRoot, file)).text()).replace(/\s+/g, " ");
+      expect(text).toMatch(new RegExp(`fresh (activation )?marker, or[^.]{0,60}(nothing runs\\. \\()?\`${OVERRIDE_ENV}=1\``));
+      expect(text).not.toMatch(/has no activation marker|no gate is armed/);
+    }
+  });
+
+  it("the workflow says that no line after goal.md is written means that no section ran, and why", async () => {
+    const text = await Bun.file(join(repoRoot, "skills/stride-opencode-lite-workflow/SKILL.md")).text();
+    const step = text.split("\n").find((line) => line.includes("No such line means"))!;
+    for (const why of ["the section holds no command", "the plugin is not loaded", "no fresh activation marker", "tell the user that they did not run"]) expect(step).toContain(why);
+  });
+
+  it("says what the model is told of a section, and no document still calls the triggers dormant", async () => {
     const readme = (await Bun.file(join(repoRoot, "README.md")).text()).replace(/\s+/g, " ");
-
-    expect(readme).toContain("dormant on today's build");
-    expect(readme).toContain("`before_task` and `after_task` do not fire");
-    // The whole reason, not a two-word fragment: "emits no" is a token that
-    // survives inside "emits no fewer events than a tool call", which asserts
-    // the opposite. This is the mistake this very test was written to avoid.
-    expect(readme).toContain("`@mention` dispatch emits no `tool.execute.*` event");
-    // And no sentence may pair those subjects with an active verb saying they
-    // run. A three-preposition list was narrower than the shape it replaced:
-    // "fires for each agent dispatch" and "execute normally" both slipped past.
-    // INVERTED, like the Windows check above, for the same reason. A lookahead
-    // over a span cannot tell a negation that negates the CLAIM from one that
-    // merely sits inside it, and tightening the window makes it MORE permissive
-    // — a longer interposed clause pushes the verb out of range, so nothing
-    // matches and the test passes. Wrong direction entirely.
-    //
-    // So: every chunk naming these subjects must be one someone vouched for.
-    // A new sentence about them fails until it is added here deliberately.
-    const VOUCHED_TRIGGER_TEXT = [
-      // The status banner's dormancy statement.
-      "dormant on today's build",
-      // The skills table, which names the skills rather than the triggers.
-      "| `stride-opencode-lite-create-goal` |",
-      // The .stride_lite.md example, where these are section headings.
-      "````markdown",
-      // The hook trigger table itself.
-      "| Section | OpenCode event | Trigger | Blocking |",
-      // The gap section's dormancy bullet. Vouched deliberately: it states the
-      // triggers do NOT fire, and says why.
-      "**The two blocking triggers are dormant.**",
-    ];
-
-    const triggerChunks = readme
-      .split(/(?<=\.)\s+/)
-      .filter((chunk) => /\b(before_task|after_task|blocking (hook )?triggers?)\b/i.test(chunk));
-
-    expect(triggerChunks.length).toBeGreaterThan(0);
-    for (const chunk of triggerChunks) {
-      expect(VOUCHED_TRIGGER_TEXT.some((ok) => chunk.includes(ok))).toBe(true);
+    for (const said of [
+      `the agent does not start and the model gets the failed command, its exit code and its output: the last ${TAIL_LINES} lines, and at most ${MAX_TAIL_BYTES.toLocaleString("en-US")} characters, of what it printed to each of its two output streams. The message also holds the text of the section's other commands.`,
+      `That addition is cut to ${MAX_REPORT_LENGTH.toLocaleString("en-US")} characters. Do not print a secret in a section, and do not write one into a command.`,
+      "Without a fresh marker, or for any other agent or file, nothing runs.",
+    ]) {
+      expect(readme).toContain(said);
+    }
+    for (const file of ["README.md", "AGENTS.md", "skills/stride-opencode-lite-workflow/SKILL.md"]) {
+      const text = await Bun.file(join(repoRoot, file)).text();
+      expect(text).not.toMatch(/dorman|skill-activation|emits (\*\*)?no(\*\*)?\s+`tool\.execute/i);
     }
   });
 
@@ -450,8 +436,9 @@ describe("README", () => {
     };
 
     const table = readme.split("## Hook triggers")[1]!.split(/^## /m)[0]!;
-    expect(table).toContain(constant("BEFORE_TASK_SKILL"));
-    expect(table).toContain(constant("AFTER_TASK_SKILL"));
+    for (const [agent, section] of AGENT_SECTIONS) expect(table).toMatch(new RegExp(`\\| \`${section}\` \\|.*\`${agent}\``));
+    for (const [tool, argument] of START_TOOLS) expect(table).toContain(`\`${tool}\` with \`${argument}\``);
+    for (const tool of [...GOAL_WRITE_TOOLS, ...PATCH_TOOLS]) expect(table).toContain(`\`${tool}\``);
     expect(table).toContain(constant("COMPLETION_HEADING"));
     expect(table).toContain("tool.execute.before");
     expect(table).toContain("tool.execute.after");

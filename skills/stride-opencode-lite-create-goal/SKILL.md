@@ -73,7 +73,7 @@ Dispatch `stride-opencode-lite-create-decomposer` (defined at `agents/stride-ope
 | `requirements_text` | `$REQUIREMENTS_TEXT` |
 | `mode` | `goal` |
 
-`@stride-opencode-lite-create-decomposer` is a **prompt-level mention, not a tool call**: there is no tool result to read, the agent's reply *is* the fenced YAML, and — because a mention emits no `tool.execute.*` event — no `.stride_lite.md` hook fires on this dispatch.
+`@stride-opencode-lite-create-decomposer` is a **prompt-level mention, not a tool call**: there is no tool result to read, the agent's reply *is* the fenced YAML, and no `.stride_lite.md` section belongs to this agent, so no hook fires on this dispatch.
 
 The agent returns a **single fenced ```yaml document** matching the schema in `stride-opencode-lite-create-decomposer.md`. Parse the fenced YAML and reject any output that does not contain exactly one fenced `yaml` block. Required root structure for `mode=goal`:
 

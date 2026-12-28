@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — before_task and after_task never ran, and nobody heard of a failed after_goal (D580)
+
+The two blocking sections waited for the activation of skills that do not exist, so
+they never ran. A failure of `after_goal` went to the log only, and a model that
+writes files with a patch tool finished a goal without it.
+
+- `before_task` runs when the explorer is started and `after_task` when the reviewer
+  is, in OpenCode 1 and OpenCode 2. **When a command fails, the agent does not start**,
+  and the model gets the failed command, its exit code and its output. If you filled in
+  these sections before, they now run for the first time.
+- `after_goal` also runs when `apply_patch` or `patch` adds the summary to `goal.md`. An
+  edit that removes the heading no longer runs it.
+- The reply of that write now says whether `after_goal` passed and, when it failed,
+  which command failed and the end of its output, in at most 2,000 characters.
+- The sections of agents that start at the same time run one after the other.
+
 ### Fixed — the reviewer could not read the changes, and the agents had too many tools (D579)
 
 The reviewer's rules allowed its git commands first and refused everything last, and in
@@ -53,8 +69,7 @@ a function as its default export. OpenCode 1.19.6 refused it with "Plugin export
 is not a function", and OpenCode 2.6.7 loads only a default object. So no section
 of `.stride_lite.md` ever ran there. `package.json` now names `src/plugin.ts`,
 whose one export has a part for each version. Both share the same routing and the
-same activation-marker check. `after_goal` now runs in both. `before_task` and
-`after_task` still do not run when an agent starts, as the README's limits say.
+same activation-marker check.
 
 **To update, follow "Updating the plugin" in the README.** OpenCode may keep its
 copy of the old release, and OpenCode 2 needs the key `plugins`, not `plugin`.

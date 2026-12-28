@@ -31,7 +31,7 @@ const FULL_PLUGIN = {
 
 const OLD_NAME = /(?<!-)\b(task-explorer|task-reviewer|create-decomposer)\b/;
 /** The paragraphs that speak of another plugin's agents, by how each starts. */
-const OF_OTHERS = ["stride-lite fires its two blocking sections", "**Every agent's name starts with", "**A reading worth being able to overturn.**"];
+const OF_OTHERS = ["**Every agent's name starts with", "**A reading worth being able to overturn.**"];
 
 describe("names", () => {
   it("the agent files are exactly the three new names", () => {

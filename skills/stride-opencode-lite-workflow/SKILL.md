@@ -30,7 +30,7 @@ The skill exits **exactly once**, after all of these have happened:
 
 1. Every `taskN.md` in the goal directory has a `## Completion Summary` section appended.
 2. `goal.md` has its `## Completion Summary` appended.
-3. The `## after_goal` hook has auto-fired (via `tool.execute.after` on the goal.md `edit`/`write`) and the agent has either observed the structured success JSON or surfaced any failure JSON to the user.
+3. The `## after_goal` hook has auto-fired (via `tool.execute.after` on the write that adds the goal.md summary) and the session has either read in that tool's reply that it passed or told the user what failed.
 
 
 After exit, do **not** re-enter the loop, do **not** start another goal, do **not** ask "should I work on another goal?". If the user wants another goal worked, they invoke the skill again with a different path. If the user wants the same goal re-run, that's an error — the skill detects "every taskN.md already has a Completion Summary" at Step 1 and stops cleanly with a "goal already complete" log line.
@@ -114,9 +114,9 @@ Read the selected task file and check whether its four decision-bearing sections
 
 
 You do not read `.stride_lite.md` and you do not run its commands in this step. The plugin fires the section; you observe the result.
-The plugin registered with OpenCode auto-fires the `## before_task` section from `.stride_lite.md` as a **`tool.execute.before`** hook on the Step 3 `@stride-opencode-lite-task-explorer` dispatch of `@stride-opencode-lite-task-explorer`. The harness runs the hook before the agent dispatch completes; a non-zero exit returns `exit 2` and blocks the dispatch, which surfaces to you as a Step 3 failure.
+The plugin registered with OpenCode auto-fires the `## before_task` section from `.stride_lite.md` as a **`tool.execute.before`** hook on the Step 3 `@stride-opencode-lite-task-explorer` dispatch of `@stride-opencode-lite-task-explorer`. The plugin runs the section when you start the agent, before the agent starts; a command that fails stops the agent from starting, which surfaces to you as a Step 3 failure.
 
-You do **NOT** read `.stride_lite.md` or execute its hook sections directly in this step — the harness does that. Missing `.stride_lite.md`, a missing `## before_task` section, or an empty fenced block all degrade to a clean no-op (exit 0) so the dispatch proceeds. A failing command emits a structured failure JSON on stdout for your Step 8 Completion Summary to reference.
+You do **NOT** read `.stride_lite.md` or execute its hook sections directly in this step — the harness does that. Missing `.stride_lite.md`, a missing `## before_task` section, or an empty fenced block all degrade to a clean no-op (exit 0) so the dispatch proceeds. When a command fails, the failed tool call's error holds the structured failure JSON for your Step 8 Completion Summary to reference.
 
 If Step 3's dispatch is blocked by a `before_task` failure, surface the plugin's structured failure JSON directly, clear the activation marker, and stop. (stride-lite triages it with a `hook-diagnostician` agent; that agent is not ported here, and triage was always an improvement on the raw dump rather than a precondition — a blocking section's failure stops the loop; an `after_goal` failure is reported and does not.)
 
@@ -795,11 +795,11 @@ The gap is recorded rather than closed. The canon carries this port's row as `no
 - If `task(K+1).md` **exists** → return to Step 1 to process the next task in the loop.
 - If `task(K+1).md` **does NOT exist** → this was the final task in the goal. Continue with the goal-level wrap-up:
   1. Append a `## Completion Summary` section to `goal.md` (the goal-level summary). Content: one-paragraph synthesis of the work across all child tasks, bullet list of completed tasks with one-line each, total elapsed time if trackable.
-  2. The append to `goal.md` is performed via `edit` or `write`; the harness auto-fires the `## after_goal` section from `.stride_lite.md` as a **`tool.execute.after`** hook when (a) the file path ends in `goal.md` and (b) the written content contains the literal string `## Completion Summary`. `tool.execute.after` cannot roll back the write, so `after_goal` is **advisory** — a failure emits structured failure JSON on stdout for the user to inspect but does not stop or roll back. You **may** surface the plugin's structured failure JSON directly. (stride-lite triages it with a `hook-diagnostician` agent; that agent is not ported here, and triage was always an improvement on the raw dump rather than a precondition — a blocking section's failure stops the loop; an `after_goal` failure is reported and does not.) You do NOT execute `.stride_lite.md` hook sections directly in this step.
+  2. The append to `goal.md` is performed with your write tool (`edit`, `write`, `apply_patch` or `patch`), never with a shell command, which runs no hook; the harness auto-fires the `## after_goal` section from `.stride_lite.md` as a **`tool.execute.after`** hook when (a) the file's name is exactly `goal.md` and (b) the text you add contains the literal string `## Completion Summary`. `tool.execute.after` cannot roll back the write, so `after_goal` is **advisory** — a failure does not stop or roll back anything. **Read the end of that tool's reply:** a line that starts with `stride-opencode-lite: after_goal` says that the section passed, or which command failed with its exit code and output. Tell the user about a failure. No such line means that no section ran: the section holds no command, the plugin is not loaded, or there was no fresh activation marker (one older than four hours does not count). If `## after_goal` in `.stride_lite.md` holds commands, tell the user that they did not run. (stride-lite triages it with a `hook-diagnostician` agent; that agent is not ported here, and triage was always an improvement on the raw dump rather than a precondition — a blocking section's failure stops the loop; an `after_goal` failure is reported and does not.) You do NOT execute `.stride_lite.md` hook sections directly in this step.
   3. **Move the goal directory from `PENDING/` to `IMPLEMENTED/`.** After the `after_goal` hook has fired, archive the completed goal by moving the goal directory from `docs/implementation/PENDING/<slug>/` to `docs/implementation/IMPLEMENTED/<slug>/`. Four behavioral details:
 
      - **Timing.** This move happens AFTER `after_goal` fires — the user's hook sees the still-PENDING path, matching what the hook was scoped to handle. Never move before the hook.
-     - **After-goal-failure guard.** If the harness emitted a structured failure JSON for the `after_goal` hook (`"status": "failed"`), do NOT move the directory. Leave it in `PENDING/` so the user can inspect the failure and re-trigger. A clean no-op (no `after_goal` section, missing `.stride_lite.md`, empty fenced block) is NOT a failure — proceed with the move.
+     - **After-goal-failure guard.** If the reply said that `after_goal` failed, do NOT move the directory. Leave it in `PENDING/` so the user can inspect the failure and re-trigger. A clean no-op (no `after_goal` section, missing `.stride_lite.md`, empty fenced block) is NOT a failure — proceed with the move.
      - **Non-`/PENDING/` path.** If `goal_directory_path` (after stripping the trailing slash) does not contain `/PENDING/` as a directory segment — for example, the user passed a custom `--output-dir` to the `stride-opencode-lite-create-goal` skill and the goal lives at `docs/custom-archive/<slug>/` — log a warning to stderr (`stride-opencode-lite-workflow: goal directory not under PENDING — skipping move; you can move it manually to your archive location`) and skip the move. Do NOT fail the workflow.
      - **Move tool selection.** Try `git mv` first when (a) `git rev-parse --is-inside-work-tree` succeeds and (b) `git ls-files "$goal_path"` returns a non-empty list (the goal directory's files are tracked). This preserves rename history. Otherwise fall back to plain `mv`.
      - **Collision suffixing.** If the target `IMPLEMENTED/<slug>/` already exists, suffix the destination with `-2`, `-3`, ... up to a 1000-iteration cap, mirroring `lib/resolve_output_path.md`'s semantics exactly (start at `n=2`, probe with `[ ! -e "$candidate" ]`, never overwrite, cap exhaustion emits a stderr warning and skips the move). Never overwrite an existing IMPLEMENTED entry.
@@ -852,15 +852,15 @@ The gap is recorded rather than closed. The canon carries this port's row as `no
 
 | Section | OpenCode event | Trigger | Blocking |
 |---|---|---|---|
-| `before_task` | `tool.execute.before` | a skill-activation tool, skill name exactly `stride-opencode-lite-task-explorer` | yes |
-| `after_task` | `tool.execute.before` | a skill-activation tool, skill name exactly `stride-opencode-lite-task-reviewer` | yes |
-| `after_goal` | `tool.execute.after` | tool `edit` or `write`, basename exactly `goal.md`, payload contains `## Completion Summary` | no |
+| `before_task` | `tool.execute.before` | tool `task` with `subagent_type`, or `subagent` with `agent`, exactly `stride-opencode-lite-task-explorer` | yes |
+| `after_task` | `tool.execute.before` | tool `task` with `subagent_type`, or `subagent` with `agent`, exactly `stride-opencode-lite-task-reviewer` | yes |
+| `after_goal` | `tool.execute.after` | tool `edit`, `write`, `apply_patch` or `patch`, basename exactly `goal.md`, the text it adds contains `## Completion Summary` | no |
 
 **Two events, not three.** Both blocking sections ride `tool.execute.before`; the advisory one rides `tool.execute.after`. That split is structural rather than conventional: throwing from the before phase aborts the tool call, and the after phase fires after execution and can never roll one back.
 
-**Triggers, in prose.** `before_task` fires when this session activates the skill named exactly `stride-opencode-lite-task-explorer`; `after_task` likewise for `stride-opencode-lite-task-reviewer`. `after_goal` fires on an `edit` or `write` whose path basename is exactly `goal.md` and whose **arguments** carry `## Completion Summary` — the arguments only, never the tool's own output, so a document that merely quotes the heading cannot fire it.
+**Triggers, in prose.** `before_task` fires when this session starts the agent named exactly `stride-opencode-lite-task-explorer`, with the tool `task` in OpenCode 1 or `subagent` in OpenCode 2; `after_task` likewise for `stride-opencode-lite-task-reviewer`. `after_goal` fires on a write whose path basename is exactly `goal.md` and which **adds** `## Completion Summary` — the text you add only, never the tool's own output, so a document that merely quotes the heading cannot fire it. All three need a fresh activation marker, or `STRIDE_OPENCODE_LITE_ALLOW_DIRECT=1` in OpenCode's environment.
 
-**What a failure does.** Commands run one at a time and stop at the first non-zero exit. The result is structured JSON carrying `hook`, `status`, `failed_command`, `command_index`, `exit_code`, `stdout`, `stderr`, `commands_completed` and `commands_remaining`. For a blocking section the plugin throws that JSON, which aborts the triggering tool call and reaches you as the dispatch failing. For `after_goal` the JSON goes to stderr and nothing is blocked or rolled back.
+**What a failure does.** Commands run one at a time and stop at the first non-zero exit. The result is structured JSON carrying `hook`, `status`, `failed_command`, `command_index`, `exit_code`, `stdout`, `stderr`, `commands_completed` and `commands_remaining`. For a blocking section the plugin throws that JSON, which aborts the triggering tool call and reaches you as the dispatch failing. For `after_goal` nothing is blocked or rolled back: the end of the write tool's reply says whether it passed, or names the failed command with its exit code and the end of its output.
 
 **Clean no-ops.** A missing `.stride_lite.md`, a missing section, or an empty fenced block exits 0, prints no JSON, and blocks nothing. A clean no-op is **not** a failure.
 
@@ -868,7 +868,7 @@ The gap is recorded rather than closed. The canon carries this port's row as `no
 
 **The budget is per command, not per section** — 60 seconds each, a stated divergence from stride-lite's per-invocation budget.
 
-**Dormancy, stated rather than papered over.** The two blocking triggers key on the activation of *skills* by those names. This port ships the explorer and reviewer as **agents**, dispatched by `@mention` — and a mention emits no `tool.execute.*` event. **So on today's build the two blocking sections do not fire**, and the Step 3 and Step 6 dispatches run unhooked. `after_goal` is unaffected and fires normally. Two thin activation skills, or a marker-gated trigger in `src/index.ts`, would close it; neither is shipped here. Never record a `before_task` or `after_task` hook as having run.
+**What runs no section.** A step you do yourself instead of starting its agent, a skipped dispatch, and a `goal.md` written with a shell command. Never record a `before_task` or `after_task` hook as having run when its agent was not started.
 ````markdown
 
 ## after_task
@@ -929,16 +929,16 @@ If the user wants build/test/lint runs as part of the workflow, they put them in
 
 A three-task goal at `docs/implementation/PENDING/add-notifications/` containing `goal.md`, `task1.md`, `task2.md`, `task3.md`, and a `.stride_lite.md` in the project root with all three hook sections populated. The three tasks deliberately land on three different matrix rows. The workflow proceeds:
 
-- **Step 0.** Session preflight: collect the authorized, non-production affirmative for Step 6a if it is wanted, and mention `.exploratory/` if it is not gitignored. Nothing is written and no gate is armed — this plugin has no activation marker.
+- **Step 0.** Session preflight: collect the authorized, non-production affirmative for Step 6a if it is wanted, and mention `.exploratory/` if it is not gitignored. Then write the activation marker: without it none of the three sections runs.
 
 **Iteration 1 — task1.md (Emit PubSub broadcast on comment insert).**
 
 - **Step 1.** Scan goal dir. task1.md has no `## Completion Summary` → next task is task1.md.
-- **Step 2.** Nothing to run by hand — the `## before_task` hook is auto-fired by the OpenCode harness at Step 3's explorer dispatch (`tool.execute.before` intercept, blocking). The plugin fires the section from `tool.execute.before` and emits its structured success JSON; a non-zero exit would surface as exit 2 and block the dispatch.
+- **Step 2.** Nothing to run by hand — the `## before_task` hook is auto-fired by the OpenCode harness at Step 3's explorer dispatch (`tool.execute.before` intercept, blocking). The plugin runs the section from `tool.execute.before`; a command that fails would stop the explorer from starting.
 - **Step 3.** Resolve the matrix from task1.md: `medium` complexity, 2 key files → the `full` row. Dispatch `@stride-opencode-lite-task-explorer` with `task1.md` as the prompt. After ~30s the agent appends a `## Exploration Report` section to task1.md covering File state per key_file, Pattern matches (Kanban.Boards.create_board broadcast at boards.ex:42), Related tests (test/kanban/comments_test.exs), Implementation notes (use Kanban.PubSub, follow with-chain placement).
 - **Step 3a.** The `full` row plans. Outline the change before writing it: the broadcast goes in the success arm of `create_comment/2`, the subscriber test follows the existing PubSub test in `comments_test.exs`, and the acceptance criterion about not firing on changeset failure is satisfied by placing the call inside the `{:ok, _}` arm. Nothing is written to disk.
 - **Step 4.** Implement the broadcast. Modify `lib/kanban/comments.ex` (add Phoenix.PubSub.broadcast inside the success arm) and `test/kanban/comments_test.exs` (subscriber test).
-- **Step 5.** Again no direct execution — the harness auto-fires the `## after_task` hook at Step 6's reviewer dispatch (`tool.execute.before` intercept, blocking). The plugin fires the section and its structured result comes back clean; a failure would block the reviewer dispatch until the root cause is fixed. Nothing to run by hand — the plugin fires it.
+- **Step 5.** Again no direct execution — the harness auto-fires the `## after_task` hook at Step 6's reviewer dispatch (`tool.execute.before` intercept, blocking). The section passes, so the reviewer starts; a failure would block the reviewer dispatch until the root cause is fixed. Nothing to run by hand — the plugin fires it.
 - **Step 6.** Dispatch `@stride-opencode-lite-task-reviewer` with `task1.md` as the prompt. After ~25s the agent appends a `## Review Report` section. The embedded JSON's `status` is `approved`.
 - **Step 7.** Parse the JSON. `status == approved` → proceed to Step 8.
 - **Step 8.** Append a `## Completion Summary` section to task1.md (one-paragraph synthesis + hook results + review status). The matrix skipped nothing on this row, so there is no skip bullet — but the telemetry still records all seven names, and the enricher entry is a skip because task1 arrived fully specified:
@@ -1068,7 +1068,7 @@ A three-task goal at `docs/implementation/PENDING/add-notifications/` containing
 
   Check for task4.md: does NOT exist. This was the final task.
 - **Step 8 (continued).** Append `## Completion Summary` to `goal.md` with the goal-level synthesis: "Real-time notifications shipped via 3-task split — broadcast emission in the context module (task1), LiveView subscription in BoardLive.Show (task2), copy fix (task3). task1 and task2 were reviewed and approved; task3 resolved to the skip-all matrix row and was not reviewed, and its hooks did not fire. All dispatched hooks completed cleanly."
-- **Step 8 (final).** The harness auto-fires the `## after_goal` hook after the goal.md Completion Summary write (`tool.execute.after` intercept, advisory — it cannot roll back the write that already happened). On success or a clean no-op, archive the goal: move `docs/implementation/PENDING/add-notifications/` to `docs/implementation/IMPLEMENTED/add-notifications/` (git mv when the files are tracked, plain mv otherwise, collision-suffixed per body Step 8). If the harness emitted a structured `"status": "failed"` for after_goal, do NOT move the directory — leave it in PENDING so the user can inspect the failure and re-trigger; goal.md's Completion Summary remains either way. Finally,  Workflow complete.
+- **Step 8 (final).** The harness auto-fires the `## after_goal` hook after the goal.md Completion Summary write (`tool.execute.after` intercept, advisory — it cannot roll back the write that already happened). On success or a clean no-op, archive the goal: move `docs/implementation/PENDING/add-notifications/` to `docs/implementation/IMPLEMENTED/add-notifications/` (git mv when the files are tracked, plain mv otherwise, collision-suffixed per body Step 8). If the reply of that write said that after_goal failed, do NOT move the directory — leave it in PENDING so the user can inspect the failure and re-trigger; goal.md's Completion Summary remains either way. Finally,  Workflow complete.
 
 **End state.** task1.md and task2.md have full lifecycle sections (Description → ... → Exploration Report → Review Report → Completion Summary); task3.md has Description → ... → Completion Summary only, with the matrix record naming the three skipped steps — the absence of the two reports is explained on the file rather than left to be inferred. goal.md has a `## Completion Summary` at EOF, and the goal directory now lives at `docs/implementation/IMPLEMENTED/add-notifications/`. The user can navigate the archived goal directory and see exactly what happened, in order, in each file.
 
@@ -1158,7 +1158,7 @@ WHICH STEPS RUN FOR THIS TASK
                       EVERY review iteration — deliberately unlike 6a
 
 WHAT STOPS THE DRIVE — the complete list
-├─ before_task / after_task exits non-zero (blocking; the harness returns 2)
+├─ before_task / after_task exits non-zero (blocking; the agent does not start)
 ├─ explorer dispatch errors, or a SECOND consecutive reviewer dispatch error
 │  (the first reviewer failure is re-dispatched once and costs no round)
 ├─ goal dir malformed: no goal.md, no task1.md, or a numeric gap
@@ -1201,6 +1201,5 @@ Recorded so a reader does not mistake any of them for an oversight:
 - **No `hook-diagnostician` dispatch.** Steps 2, 5 and 8 surface the plugin's structured failure JSON directly; triage was always an improvement on the raw dump, never a precondition.
 - **No hook context variables**, because the executor takes no environment option.
 - **The hook budget is per command**, not per section.
-- **The two blocking triggers are dormant** on today's build — see the hook execution contract.
 - **`select_workflow_branch.md` is not cited.** The decision matrix in Step 3 is normative on its own, which is what stride-lite's own text says: do not shell out to the helper.
 - **Two Bash-scope hardenings**: entries are exact invocations rather than prefixes, and the diff capture carries `--no-optional-locks`, `-c core.fsmonitor=false`, `-c diff.autoRefreshIndex=false`, `--no-ext-diff`, `--no-textconv` and `--submodule=short`, as the reviewer's own command does.

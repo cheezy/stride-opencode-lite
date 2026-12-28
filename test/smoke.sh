@@ -493,9 +493,9 @@ fi
 section '## Hook execution contract' > "$WORK/wf_hook.txt"
 if slice_nonempty "hook-contract" "$WORK/wf_hook.txt"; then
   hook_rows=0
-  grep -Fq '| `before_task` | `tool.execute.before` | a skill-activation tool, skill name exactly `stride-opencode-lite-task-explorer` | yes |' "$WORK/wf_hook.txt" && hook_rows=$((hook_rows+1))
-  grep -Fq '| `after_task` | `tool.execute.before` | a skill-activation tool, skill name exactly `stride-opencode-lite-task-reviewer` | yes |' "$WORK/wf_hook.txt" && hook_rows=$((hook_rows+1))
-  grep -Fq '| `after_goal` | `tool.execute.after` | tool `edit` or `write`, basename exactly `goal.md`, payload contains `## Completion Summary` | no |' "$WORK/wf_hook.txt" && hook_rows=$((hook_rows+1))
+  grep -Fq '| `before_task` | `tool.execute.before` | tool `task` with `subagent_type`, or `subagent` with `agent`, exactly `stride-opencode-lite-task-explorer` | yes |' "$WORK/wf_hook.txt" && hook_rows=$((hook_rows+1))
+  grep -Fq '| `after_task` | `tool.execute.before` | tool `task` with `subagent_type`, or `subagent` with `agent`, exactly `stride-opencode-lite-task-reviewer` | yes |' "$WORK/wf_hook.txt" && hook_rows=$((hook_rows+1))
+  grep -Fq '| `after_goal` | `tool.execute.after` | tool `edit`, `write`, `apply_patch` or `patch`, basename exactly `goal.md`, the text it adds contains `## Completion Summary` | no |' "$WORK/wf_hook.txt" && hook_rows=$((hook_rows+1))
   if [ "$hook_rows" -eq 3 ]; then
     ok "workflow: the hook contract table carries the three canonical rows"
   else
@@ -511,10 +511,12 @@ fi
 # --- No host artifacts (negative; precondition is the file itself) -------
 if [ -s "$WORKFLOW" ]; then
   artifacts=""
+  # In the two trigger rows subagent_type is the argument's name in OpenCode 1.
+  grep -Fv '| `tool.execute.before` | tool `task` with `subagent_type`' "$WORKFLOW" >"$WORK/wf_no_rows.txt"
   for tok in 'hooks.json' 'PreToolUse' 'PostToolUse' 'subagent_type' 'Claude Code' \
              'CLAUDE_PROJECT_DIR' '/stride-lite:' 'HOOK_NAME' 'TASK_FILE' 'TASK_NUMBER' \
              'TASK_TITLE' 'GOAL_DIR' 'GOAL_FILE' 'GOAL_SLUG' 'GOAL_TITLE' 'AGENT_NAME'; do
-    grep -Fq "$tok" "$WORKFLOW" && artifacts="$artifacts $tok"
+    grep -Fq "$tok" "$WORK/wf_no_rows.txt" && artifacts="$artifacts $tok"
   done
   if [ -z "$artifacts" ]; then
     ok "workflow: no OpenCode-foreign host artifacts"

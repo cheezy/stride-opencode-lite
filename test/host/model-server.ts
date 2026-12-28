@@ -10,6 +10,7 @@ import type { Host } from "./setup";
 export type Action =
   | { do: "shell"; command: string }
   | { do: "write"; path: string; content: string }
+  | { do: "patch"; path: string; text: string }
   | { do: "read"; path: string }
   | { do: "skill"; name: string }
   | { do: "agent"; name: string; prompt: string };
@@ -86,6 +87,8 @@ export function toolCall(host: Host, action: Action): { tool: string; args: obje
       return { tool: v1 ? "bash" : "shell", args: { command: action.command, ...(v1 && { description: "host test" }) } };
     case "write":
       return { tool: "write", args: { [v1 ? "filePath" : "path"]: action.path, content: action.content } };
+    case "patch":
+      return { tool: v1 ? "apply_patch" : "patch", args: { patchText: action.text } };
     case "read":
       return { tool: "read", args: { [v1 ? "filePath" : "path"]: action.path } };
     case "skill":

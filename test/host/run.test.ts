@@ -10,7 +10,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { type Case, casesOf, hookFile, type Install, type Left, LISTED, loadErrors, problemsOf, REPO, saysHowToStart, SECRET, SECTIONS, shellBlocks, blockWith, toolProblems } from "./cases";
+import { type Case, casesOf, hookFile, type Install, type Left, LISTED, loadErrors, problemsOf, REPO, saysHowToStart, SECRET, SECTIONS, shellBlocks, blockWith, failing, toolProblems } from "./cases";
 import { addressIn } from "./drive";
 import { agentMark, startModelServer, toolCall, type Action, type AgentPlay, type ModelServer, type Playing, type Script } from "./model-server";
 import { lostItsParent, ProcessTracker } from "./processes";
@@ -29,6 +29,7 @@ import {
   unfit,
   type Host,
   type Release,
+  PATCH_MODEL,
 } from "./setup";
 
 setDefaultTimeout(30_000);
@@ -189,6 +190,7 @@ describe("the scripted model", () => {
       { do: "agent", name: "a", prompt: "p" },
       { do: "write", path: "/f", content: "t" },
       { do: "read", path: "/f" },
+      { do: "patch", path: "/f", text: "p" },
       { do: "skill", name: "s" },
     ];
     const calls = (host: Host) => actions.map((action) => toolCall(host, action));
@@ -197,6 +199,7 @@ describe("the scripted model", () => {
       { tool: "task", args: { description: "host test", prompt: "p", subagent_type: "a" } },
       { tool: "write", args: { filePath: "/f", content: "t" } },
       { tool: "read", args: { filePath: "/f" } },
+      { tool: "apply_patch", args: { patchText: "p" } },
       { tool: "skill", args: { name: "s" } },
     ]);
     expect(calls("V2")).toEqual([
@@ -204,6 +207,7 @@ describe("the scripted model", () => {
       { tool: "subagent", args: { description: "host test", prompt: "p", agent: "a" } },
       { tool: "write", args: { path: "/f", content: "t" } },
       { tool: "read", args: { path: "/f" } },
+      { tool: "patch", args: { patchText: "p" } },
       { tool: "skill", args: { id: "s" } },
     ]);
   });
@@ -579,10 +583,48 @@ describe("a case", () => {
   });
 
   test("of a goal needs every section at its place, once", () => {
-    const right = ["before_task", `${EXPLORER} starts`, "after_task", `${REVIEWER} starts`, "after_goal"];
+    const task = ["before_task", `${EXPLORER} starts`, "after_task", `${REVIEWER} starts`];
+    const right = [...task, ...task, "after_goal"];
     expect(wrong("hk-goal", { flow: right })).toEqual([]);
     const others = [...right.map((_, i) => right.toSpliced(i, 1)), [right[1], right[0], ...right.slice(2)], [...right, "after_goal"], []];
     for (const flow of others) expect(wrong("hk-goal", { flow })).toHaveLength(1);
+  });
+
+  test("of a section that fails needs the agent held back once, and the section, the exit code and the reason told to the model", () => {
+    const reply = (action: Action, result: string) => ({ steps: [{ action, result }] });
+    for (const [key, section, agent] of [["hk-before-task-fails", "before_task", EXPLORER], ["hk-after-task-fails", "after_task", REVIEWER]]) {
+      const start = (result: string) => reply({ do: "agent", name: agent, prompt: "p" }, result);
+      const flow = [section, section, `${agent} starts`];
+      const said = `${section} "exit_code":7 the made-up reason of the host test`;
+      expect(wrong(key, { flow, ...start(said) })).toEqual([]);
+      for (const part of [section, '"exit_code":7', "the made-up reason of the host test"]) expect(wrong(key, { flow, ...start(said.replace(part, "")) })).toHaveLength(1);
+      for (const other of [[section, `${agent} starts`, section], [section, `${agent} starts`], []]) expect(wrong(key, { flow: other, ...start(said) })).toHaveLength(1);
+    }
+    const write = (result: string) => reply({ do: "write", path: "goal.md", content: "c" }, result);
+    const said = 'after_goal failed "exit_code":7 the made-up reason of the host test';
+    expect(wrong("hk-ends-badly", { flow: ["after_goal"], ...write(said) })).toEqual([]);
+    expect(wrong("hk-ends-badly", { flow: ["after_goal"], ...write("Wrote file successfully.") })).toHaveLength(3);
+    expect(wrong("hk-ends-badly", { ...write(said) })).toHaveLength(1);
+  });
+
+  test("of a patched goal.md needs one after_goal and the word that it passed", () => {
+    const patch = (result: string) => ({ steps: [{ action: { do: "patch", path: "goal/goal.md", text: "p" } as Action, result }] });
+    expect(wrong("hk-patched", { flow: ["after_goal"], ...patch("after_goal passed") })).toEqual([]);
+    expect(wrong("hk-patched", { flow: ["after_goal"], ...patch("Done") })).toHaveLength(1);
+    expect(wrong("hk-patched", { flow: ["after_goal", "after_goal"], ...patch("after_goal passed") })).toHaveLength(1);
+  });
+
+  test("a section made to fail runs what it held, then fails with the reason, and is put back", () => {
+    const dir = mkdtempSync(join(files, "failing-"));
+    const file = join(dir, ".stride_lite.md");
+    const text = ["before_task", "after_task"].map((name) => `## ${name}\n\n\`\`\`bash\necho ${name}\n\`\`\`\n`).join("\n");
+    writeFileSync(file, text);
+    const mend = failing(dir, "after_task");
+    expect(readFileSync(file, "utf8")).toBe(text.replace("echo after_task\n", "echo after_task\nsh fails.sh\n"));
+    expect(spawnSync("sh", ["fails.sh"], { cwd: dir, encoding: "utf8" })).toMatchObject({ status: 7, stdout: "the made-up reason of the host test\n" });
+    mend();
+    expect(readFileSync(file, "utf8")).toBe(text);
+    expect(() => failing(dir, "after_goal")).toThrow("has no section after_goal");
   });
 
   test("of the reviewer needs both commands in its text and the changes in their output", () => {
@@ -1215,6 +1257,7 @@ describe("isolation", () => {
     expect(v2.providers.fake.settings.baseURL).toBe("http://127.0.0.1:1/v1");
     expect([v1.plugin, v1.plugins]).toEqual([["file:///made%20up/plugin"], undefined]);
     expect([v2.plugins, v2.plugin]).toEqual([["file:///made%20up/plugin"], undefined]);
+    for (const { fake } of [v1.provider, v2.providers]) expect(Object.keys(fake.models)).toEqual(["fake", PATCH_MODEL]);
     expect((hostConfig("V1", "http://127.0.0.1:1/v1", ["/a", "/b"]) as any).plugin).toEqual(["file:///a", "file:///b"]);
     expect((hostConfig("V2", "http://127.0.0.1:1/v1", []) as any).plugins).toEqual([]);
   });

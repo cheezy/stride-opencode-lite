@@ -10,109 +10,84 @@
 
 | Section | OpenCode event | Trigger | Blocking |
 |---|---|---|---|
-| `before_task` | `tool.execute.before` | a skill-activation tool, skill name exactly `stride-opencode-lite-task-explorer` | yes |
-| `after_task` | `tool.execute.before` | a skill-activation tool, skill name exactly `stride-opencode-lite-task-reviewer` | yes |
-| `after_goal` | `tool.execute.after` | tool `edit` or `write`, basename exactly `goal.md`, payload contains `## Completion Summary` | no |
+| `before_task` | `tool.execute.before` | tool `task` with `subagent_type`, or `subagent` with `agent`, exactly `stride-opencode-lite-task-explorer` | yes |
+| `after_task` | `tool.execute.before` | tool `task` with `subagent_type`, or `subagent` with `agent`, exactly `stride-opencode-lite-task-reviewer` | yes |
+| `after_goal` | `tool.execute.after` | tool `edit`, `write`, `apply_patch` or `patch`, basename exactly `goal.md`, the text it adds contains `## Completion Summary` | no |
 
 ## Why these triggers
 
 ### The problem
 
-stride-lite fires its two blocking sections off an **Agent dispatch**, keyed on
-`subagent_type == task-explorer` / `task-reviewer`. That trigger cannot be
-ported literally: OpenCode dispatches subagents by `@mention`, which emits no
-`tool.execute.*` event, so there is nothing to intercept. A trigger had to be
-chosen rather than translated.
+stride-lite fires its two blocking sections when an agent is started, by its
+`subagent_type`. OpenCode does the same with a tool call: `task` with the argument
+`subagent_type` in OpenCode 1, `subagent` with `agent` in OpenCode 2. An earlier
+version of this file said that no such call exists, and keyed the two sections on
+the activation of a skill instead. No skill has those names, so they never ran.
 
-The phase split, by contrast, was not a choice. Throwing inside
-`tool.execute.before` aborts the tool call, and `tool.execute.after` fires after
-execution and can never roll one back. So the two blocking sections must live in
-the before phase and the advisory one in the after phase — the requirement that
-blocking sections block and the advisory one does not is satisfied structurally,
-not by convention.
+The phase split was not a choice. Throwing inside `tool.execute.before` aborts the
+tool call, and `tool.execute.after` fires after execution and can never roll one
+back. So the two blocking sections live in the before phase and the advisory one
+in the after phase.
 
 ### The chosen trigger
 
-The native **skill-activation tool** — matched against every spelling the full
-OpenCode plugin records (`skill`, `activate_skill`, `loadSkill`, `load_skill`) —
-with the activated skill's name compared by exact string equality. This is a structural 1:1 with stride-lite's
-`subagent_type`: the same discriminator in the same position, naming the same
-two roles, on a different host.
+The tool that starts an agent, with the agent's name compared by exact string
+equality: `AGENT_SECTIONS` and `START_TOOLS` in `src/index.ts`. Each tool is read
+with its own argument only, so `task` with `agent` routes to nothing.
+
+For `after_goal`, any of the four tools that write a file: `edit` and `write` in both
+versions, `apply_patch` in OpenCode 1 and `patch` in OpenCode 2. OpenCode offers some
+models the patch tool in place of the other two.
 
 ### Rejected alternatives
 
 | Alternative | Why rejected |
 |---|---|
-| Literal `Agent` / `subagent_type` port | Mechanically impossible — OpenCode has no interceptable Agent-dispatch tool call. |
+| The activation of a skill | No skill here has the agents' names, and two empty skills made for it would be offered to every model. |
 | Matching a `bash` command pattern | An unbounded false-positive class on a **blocking** hook: any shell command resembling the pattern would abort a user's tool call. |
 | A write to a task file | Conflates file mutation with a lifecycle point, and cannot distinguish `before_task` from `after_task`. |
 | An explicit sentinel file the agent writes | The throw would abort the sentinel write, not the dispatch it stands for — blocking would be nominal rather than real. |
-| Matching only the single tool name `skill` | Risks a **dormant hook**: the full OpenCode plugin records four skill-activation spellings, and matching one would leave the hook silently inert on a host emitting another. Widening costs almost nothing because the skill *name* is the real gate. |
+| The end of an agent | In OpenCode 2 an agent can run in the background, and its call returns before it is done. |
 | Sniffing the prompt text | Pattern matching on free text, on the blocking path. Same objection as bash matching, with a larger surface. |
 
 ### False-positive bound
 
-**Blocking sections.** The path is exact string equality on two fields — the
-tool name must be one of the four skill-activation spellings, and the skill name
-must equal one of the two constants. The tool name alone can never fire a hook,
-which is why widening that list does not widen the bound. No pattern, prefix, or substring match reaches it. The only way to
-trigger one without being in the workflow is to activate one of those two named
-skills directly, which is a deliberate act. Nothing else in a session can reach
-the throw.
+**Blocking sections.** Three things must hold: one of the two tools, the exact name
+of the explorer or the reviewer in that tool's own argument, and a fresh activation
+marker, or `STRIDE_OPENCODE_LITE_ALLOW_DIRECT=1` in its place. No pattern, prefix, trimming or substring match reaches the throw. The
+commands come from `.stride_lite.md` only. Nothing from the tool call, neither the
+agent's name nor its prompt, becomes part of a command.
 
-**Advisory section.** `after_goal` searches the resolved **arguments** record
-for the heading, across every field rather than a named one. The field-agnostic
-part is deliberate: the SDK documents no field names for the `edit` and `write`
-arguments, so pinning one would give silent **false negatives**, and a missed
-advisory hook surfaces nowhere at all.
+**Advisory section.** `after_goal` looks at the text that the call adds, never at the
+tool's own output, so a page or a diff that merely contains the heading cannot fire
+it. An edit that removes the heading, or that has it on both sides, fires nothing.
+A patch counts only for the file under whose header the heading is added.
 
-The search deliberately stops at the arguments and does **not** cover the whole
-event. The after phase's `output` is `{title, output, metadata}` — the tool's own
-application output — so searching the event would let a heading that a fetched
-document, a generated report or a rendered diff merely *contains* decide that a
-goal had completed. That would key the trigger on a string untrusted content can
-cause to appear. Both trigger tools carry the written text in their arguments,
-so narrowing the search costs no legitimate match.
+**The three agents cannot start `after_goal`.** The explorer and the reviewer may not
+write a `goal.md`, and the decomposer has no tools (`src/agent-limits.ts`). Should one of
+the three write one all the same, neither part runs `after_goal` for it.
 
-One false positive remains and is accepted: an edit that *removes* the heading
-still carries that text in its arguments, so it fires. The section cannot block,
-so the cost is one extra advisory run rather than an aborted call.
+**Sections take turns.** Two agents started in one reply start at the same time, and
+their sections share the project folder. `inTurn` runs one after the other.
 
-**Skill names are normalised before comparison** — trimmed, and stripped of a
-namespace prefix drawn from a literal allow-list (`stride:`,
-`stride-opencode-lite:`), because OpenCode may namespace a skill by its owning
-plugin. Comparing the raw value would leave both blocking hooks dormant on such a
-host.
+### What the model is told
 
-The allow-list is what preserves the bound. Stripping an arbitrary `prefix:`
-would let the blocking path fire on an unbounded family of names — `evil:<trigger>`
-would route — so the bound rests on the allow-list *and* the equality, not on the
-equality alone. A near-miss test pins that foreign namespaces route to nothing.
+A blocking section's failure is thrown, so the model reads it in place of the agent's
+reply. After `after_goal`, `reportFor` makes a text of at most `MAX_REPORT_LENGTH`
+characters, which goes to the end of the tool's reply. It holds the end of a
+command's output, and the README says so.
 
 ### Known gaps
 
-- **The two blocking triggers depend on the workflow-skill task shipping two
-  distinct skills** under the names above. If it ships a single orchestrator
-  skill instead, the two sections become indistinguishable and this contract
-  must be revisited. No session-ordinal fallback is implemented: a stated
-  limitation is better than a fabricated trigger. The constants are exported as
-  `BEFORE_TASK_SKILL` and `AFTER_TASK_SKILL`, and the documentation tests compare
-  them against the trigger tables — which hold the names literally — so a rename
-  breaks a test rather than silently breaking routing.
 - **Hook environment variables are not supplied.** stride-lite's bash script
   derives `HOOK_NAME`, `TASK_FILE`, `TASK_TITLE` and similar and exports them
   for the user's commands. The executor here takes no `env` option, so those
   variables are absent. Commands that reference them see empty values rather
   than failing.
-- **The sections do not run at their moments in a real OpenCode yet.**
-  `bun run test:host` works a goal with one task in both versions and notes which
-  section ran when. Both load the plugin and run `after_goal`, but the case for
-  the order of the sections is marked as failing, because no trigger matches the
-  start of an agent. Whether ordinary
-  unrelated tool use trips a hook has not been explored in a real session. The
-  near-miss suite is an automated stand-in for that: it pins that reads, bash
-  writes, wrong basenames, wrong skill names, foreign namespaces and
-  wrong-phase events all route to nothing.
+- **No real model has worked a goal with these triggers.** `bun run test:host` works
+  a goal with two tasks in both versions with a scripted model, and checks the order
+  of the sections. Whether ordinary, unrelated tool use trips a hook has not
+  been explored in a real session; the near-miss tests stand in for that.
 - **The advisory handler's `catch` is unreachable today** and is deliberately
   not covered by a test rather than covered by a fabricated one. It is kept as
   defence for the never-blocks contract should the parser or executor ever gain
@@ -153,14 +128,11 @@ that does not exist here.
 | `Bash` | `bash` |
 | `Edit` | `edit` |
 | `Write` | `write` |
-| `Agent` | `@agent-name` (subagent mention) |
+| `Agent` | `task` in OpenCode 1, `subagent` in OpenCode 2; `@agent-name` in text |
 
-**The last row is not a rename, and it is load-bearing.** `Agent` is a tool
-call; `@agent-name` is a mention, and a mention emits **no** `tool.execute.*`
-event at all. That is precisely why the two blocking hook triggers are dormant
-on this build: they key on a skill-activation tool call that an `@mention` never
-produces. Anything that assumes an agent dispatch is observable to the hook
-layer is wrong here.
+**The last row is load-bearing.** The hook layer sees the tool call, and the two
+blocking sections run on it. The skills still write `@agent-name` in their text,
+which is not a tool call by itself: the model has to make one.
 
 ## Installation and the installers
 
@@ -291,11 +263,9 @@ Agents are invoked by `@mention`, using the filename stem, such as
 `@stride-opencode-lite-task-explorer`. The full OpenCode plugin documents the same
 convention for OpenCode 1.
 
-**Two agents have the names that the hook triggers watch for, and mentioning one
-still fires no hook.** The trigger table above keys on the activation of a *skill*
-with that name, because an `@mention` emits no `tool.execute.*` event at all — that
-is the whole reason the trigger had to be chosen rather than translated. The shared
-name buys no wiring by itself.
+**Two agents have the names that the hook triggers watch for.** Rename one only with
+`AGENT_SECTIONS` and the trigger tables. `src/index.test.ts` and
+`test/commands.test.ts` compare them.
 
 ### The tool grants
 
@@ -310,10 +280,11 @@ for a project whose own settings change the first one.
 
 - **`stride-opencode-lite-create-decomposer` gets nothing.** It works from its input.
 - **`stride-opencode-lite-task-explorer` has no shell.** Write access is itself a way
-  to one, and this repository ships it. `routeAfter` in `src/index.ts` runs the
-  commands in `.stride_lite.md` when an `edit` or `write` puts `## Completion Summary`
-  into a `goal.md`. An agent that may write any file could write both. There are also
-  git hooks, `package.json` scripts and an `opencode.json` that grants a shell.
+  to one, and this repository ships it. The commands in `.stride_lite.md` run when an
+  `edit`, a `write` or a patch puts `## Completion Summary` into a `goal.md`, and when
+  the main session starts the explorer or the reviewer. A write by one of Lite's own
+  agents runs nothing, but an agent that may write any file could still write the
+  commands that a later call of the main session runs. There are also git hooks, `package.json` scripts and an `opencode.json` that grants a shell.
 
   So the explorer's and the reviewer's `permission.edit` allows only `*.md`, and
   denies `goal.md` and every path with a name that starts with a dot. That is one rule
@@ -527,17 +498,6 @@ command. Both stages have negative controls, in-script and in the wrapper.
   Step 3 decision matrix is normative on its own — stride-lite's own text says not
   to shell out to `select_workflow_branch.md` — so nothing dangles. All three are
   owed to a follow-up.
-- **The two blocking hook triggers are dormant on today's build.** `src/index.ts`
-  fires `before_task` / `after_task` on the activation of *skills* named
-  `stride-opencode-lite-task-explorer` / `-task-reviewer`. This port ships the
-  explorer and reviewer as **agents**, dispatched by `@mention` — and a mention
-  emits no `tool.execute.*` event, so those two sections never fire and the Step 3
-  and Step 6 dispatches run unhooked. `after_goal` does not depend on them, and
-  runs in both versions. Two thin
-  activation skills, or a marker-gated trigger in `src/index.ts`, would close it;
-  the workflow-port task deliberately shipped neither rather than widen into the
-  wiring's contract. The workflow skill states the dormancy in its own hook
-  contract, and never records those hooks as having run.
 - **Two Bash-scope hardenings in the workflow skill**, both making it agree with a
   control this repo already ships: its entries are stated as exact invocations
   rather than prefixes (so no entry covers another `git -c`, or `-C`, `--exec-path`

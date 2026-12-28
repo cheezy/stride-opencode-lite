@@ -15,8 +15,6 @@ hook file.
 > - `lib/select_workflow_branch.md` and the `task-enricher` and
 >   `hook-diagnostician` agents are unported (4 of stride-lite's 5 lib specs, 3 of
 >   its 5 agents), and no ported skill dispatches them.
-> - The two blocking hook triggers are **dormant on today's build** — they key on
->   skills that ship as agents, so `before_task` and `after_task` do not fire.
 > - `bun run test:host` works this plugin in a real OpenCode 1 and OpenCode 2,
 >   and names the faults it still meets there.
 >
@@ -202,7 +200,8 @@ command, or from a prompt that matches the skill's description.
 
 ## Agents
 
-Agents are dispatched by `@mention`, not by tool call:
+The model starts them with a tool call: `task` in OpenCode 1, `subagent` in
+OpenCode 2.
 
 | Agent | Role | Tool grants |
 |---|---|---|
@@ -210,10 +209,9 @@ Agents are dispatched by `@mention`, not by tool call:
 | `@stride-opencode-lite-task-explorer` | Reads the codebase before a task is implemented | read, grep, glob; edit and write for markdown files only; **no shell** |
 | `@stride-opencode-lite-task-reviewer` | Reviews a finished task against its own acceptance criteria | The same, and with the plugin loaded two git commands: `git --no-optional-locks -c core.fsmonitor=false -c diff.autoRefreshIndex=false diff --no-ext-diff --no-textconv --submodule=short HEAD` and `git --no-optional-locks -c core.fsmonitor=false status --short` |
 
-**Mentioning an agent fires no hook.** `@mention` dispatch emits no
-`tool.execute.*` event, which is why the two blocking hook triggers below are
-dormant on this build. They have the names of the explorer and the reviewer, but
-they watch for the activation of a *skill* with that name.
+**Starting the explorer or the reviewer runs a hook section** while the workflow is
+driving a goal: see [Hook triggers](#hook-triggers). What you type as `@name`
+yourself is not such a call; the section runs when the model starts the agent.
 
 ## Configuration: `.stride_lite.md`
 
@@ -256,13 +254,34 @@ per `## section` heading. Each section fires at this point:
 
 | Section | OpenCode event | Trigger | Blocking |
 |---|---|---|---|
-| `before_task` | `tool.execute.before` | a skill-activation tool, skill name exactly `stride-opencode-lite-task-explorer` | yes |
-| `after_task` | `tool.execute.before` | a skill-activation tool, skill name exactly `stride-opencode-lite-task-reviewer` | yes |
-| `after_goal` | `tool.execute.after` | tool `edit` or `write`, basename exactly `goal.md`, payload contains `## Completion Summary` | no |
+| `before_task` | `tool.execute.before` | tool `task` with `subagent_type`, or `subagent` with `agent`, exactly `stride-opencode-lite-task-explorer` | yes |
+| `after_task` | `tool.execute.before` | tool `task` with `subagent_type`, or `subagent` with `agent`, exactly `stride-opencode-lite-task-reviewer` | yes |
+| `after_goal` | `tool.execute.after` | tool `edit`, `write`, `apply_patch` or `patch`, basename exactly `goal.md`, the text it adds contains `## Completion Summary` | no |
 
 A blocking section aborts the tool call that triggered it when a command fails.
 `after_goal` is advisory — its failure is reported but never blocks. A missing
 file, a missing section, or an empty block is a clean no-op.
+
+**A section runs only while the workflow is driving a goal**, which the plugin
+reads from the activation marker. Without a fresh marker, or for any other agent
+or file, nothing runs. (`STRIDE_OPENCODE_LITE_ALLOW_DIRECT=1` in OpenCode's
+environment stands in for the marker. It is meant for testing your sections.) Each call that names one of the two agents runs its section,
+also one that goes on with a session that the agent already had.
+
+**The model sees the result, and with it what your commands print.** When a
+blocking section fails, the agent does not start and the model gets the failed
+command, its exit code and its output: the last 50 lines, and at most 65,536
+characters, of what it printed to each of its two output streams. The message also
+holds the text of the section's other commands. After `after_goal`, the plugin
+adds one line to the tool's reply when the section passed, and the failed command,
+the exit code and the end of the output when it failed. That addition is cut to
+2,000 characters. Do not print a secret in a section, and do not write one into a
+command. In OpenCode 2, a tool call
+made by a Code Mode script gets no such addition.
+
+**`after_goal` can run more than once.** Writing the whole `goal.md` again runs
+it again when the text has the heading. An edit or a patch runs it only when it
+adds the heading, not when the heading was already in the text it replaces.
 
 Why these triggers were chosen, and what was rejected, is in [AGENTS.md](AGENTS.md).
 
@@ -445,12 +464,6 @@ two plugins can tell **deliberate scope from oversight** without diffing them.
   surprise someone porting a `.stride_lite.md` across.
 - **The hook budget is per command, not per section.** Each command gets 60
   seconds; stride-lite budgets the invocation as a whole.
-- **The two blocking triggers are dormant.** `before_task` and `after_task` key
-  on the activation of skills by those names, but the explorer and reviewer ship
-  here as *agents* dispatched by `@mention`, and a mention emits no
-  `tool.execute.*` event. So those two sections do not fire on this build.
-  `after_goal` does not depend on them, and runs in both versions. This is the
-  largest functional gap in the release.
 - **No `hooks/` directory.** stride-lite executes sections from a shell script
   driven by Claude Code's `hooks.json`. That mechanism has no OpenCode
   equivalent, so the logic was rewritten in `src/` against the plugin API. A

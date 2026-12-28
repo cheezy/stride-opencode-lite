@@ -4,7 +4,7 @@
 // A throw in `execute.before` stops the call. A throw in `execute.after` is a
 // defect in OpenCode 2 rather than a tool error (packages/plugin/src/promise/adapter.ts
 // at v2.6.7), and the handler for it never throws.
-import { allowInAgents, checkAgentCall, keepOwnTools, type AgentDraft } from "./agent-limits";
+import { allowInAgents, checkAgentCall, isLite, keepOwnTools, type AgentDraft } from "./agent-limits";
 import { HOOKS_ACTIVE_ENV, hooksActiveValue } from "./hooks-active";
 import { createHandlers, type Handlers } from "./index";
 
@@ -14,8 +14,22 @@ interface ToolEvent {
   agent?: string;
   /** What the model wrote, so it can be anything. */
   input: unknown;
-  /** Only after the call. */
+  /** Only after the call, as the two below. */
   status?: string;
+  /** What the model reads is `content`. */
+  result?: { content?: Content };
+  /** Set for a call that a Code Mode script makes. The script gets another value than `content`. */
+  codemode?: unknown;
+}
+
+type Content = string | { type: string; text?: string }[];
+
+/** `content` with `added` at the end of its last text. Changes nothing in place. */
+function withText(content: Content, added: string): Content {
+  if (typeof content === "string") return content + added;
+  const last = content.findLastIndex(({ type }) => type === "text");
+  if (last < 0) return [...content, { type: "text", text: added }];
+  return content.map((part, i) => (i === last ? { ...part, text: (part.text ?? "") + added } : part));
 }
 
 /** What this plugin uses of OpenCode 2's plugin context. The package with its types is not needed to run. */
@@ -71,9 +85,15 @@ export async function setup(ctx: V2Context): Promise<() => void> {
       await (added ??= addCommands());
       await own.before({ tool, args: input });
     });
-    await ctx.tool.hook("execute.after", async ({ tool, input, status }) => {
+    await ctx.tool.hook("execute.after", async (event) => {
       // OpenCode 1 does not report a call that failed either.
-      if (status === "completed") await own.after({ tool, args: input });
+      if (event.status !== "completed") return;
+      // Their files refuse them goal.md. Should one write it all the same, that finishes no goal.
+      if (isLite(event.agent)) return;
+      const added = await own.after({ tool: event.tool, args: event.input });
+      const content = event.result?.content;
+      // Without content the model reads another field, which a content of ours would hide.
+      if (added && content?.length && !event.codemode) event.result = { ...event.result, content: withText(content, added) };
     });
     await ctx.session.hook("context", ({ agent, tools }) => keepOwnTools(agent, tools));
     await ctx.shell.hook("create.before", ({ env }) => {

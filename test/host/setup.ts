@@ -172,11 +172,15 @@ export function childEnv(folders: Folders, proxyUrl: string, shell: string): Rec
   };
 }
 
+/** A made-up model that both versions offer their patch tool, by its name, in place of `edit` and `write`. */
+export const PATCH_MODEL = "gpt-5-made-up";
+
 /** OpenCode's configuration: the plugin by a file:// address, under `plugin` in V1 and `plugins` in V2, and the local model. */
 export function hostConfig(host: Host, modelUrl: string, pluginDirs: string[]): Record<string, unknown> {
   const plugins = pluginDirs.map((dir) => pathToFileURL(dir).href);
   // A context this large is never compacted, which would drop the command's text.
-  const models = { fake: { name: "Fake", limit: { context: 1_000_000, output: 4000 } } };
+  const limit = { context: 1_000_000, output: 4000 };
+  const models = { fake: { name: "Fake", limit }, [PATCH_MODEL]: { name: "Fake with patch", limit } };
   const settings = { baseURL: modelUrl, apiKey: "none" };
   const common = { $schema: "https://opencode.ai/config.json", share: "disabled", model: "fake/fake" };
   if (host === "V1") {

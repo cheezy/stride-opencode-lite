@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { type AgentDraft, DECOMPOSER, EXPLORER, REVIEWER, REVIEWER_COMMANDS } from "./agent-limits";
 import { MARKER_DIR, MARKER_FILE } from "./gate";
 import { HOOKS_ACTIVE_ENV, hooksActiveValue } from "./hooks-active";
-import { BEFORE_TASK_SKILL, COMPLETION_HEADING, CONFIG_FILENAME } from "./index";
+import { COMPLETION_HEADING, CONFIG_FILENAME } from "./index";
 import * as entry from "./plugin";
 import { setup, type V2Context } from "./v2";
 
@@ -17,34 +17,43 @@ afterAll(() => rmSync(root, { recursive: true, force: true }));
 const FRESH = () => JSON.stringify({ session_id: "test", started_at: new Date().toISOString(), pid: 1 });
 
 /** A project whose sections write their name into ran.txt. */
-function project(name: string, { marker = FRESH(), before = "echo before_task >> ran.txt" }: { marker?: string | null; before?: string } = {}) {
+function project(name: string, { marker = FRESH(), before = "echo before_task >> ran.txt", goal = "echo after_goal >> ran.txt" }: { marker?: string | null; before?: string; goal?: string } = {}) {
   const dir = join(root, name);
   mkdirSync(join(dir, MARKER_DIR), { recursive: true });
   const section = (title: string, command: string) => `## ${title}\n\n\`\`\`bash\n${command}\n\`\`\`\n`;
-  writeFileSync(join(dir, CONFIG_FILENAME), section("before_task", before) + section("after_goal", "echo after_goal >> ran.txt"));
+  writeFileSync(join(dir, CONFIG_FILENAME), section("before_task", before) + section("after_goal", goal));
   if (marker !== null) writeFileSync(join(dir, MARKER_DIR, MARKER_FILE), marker);
   return dir;
 }
 const ran = (dir: string) => (existsSync(join(dir, "ran.txt")) ? readFileSync(join(dir, "ran.txt"), "utf8").trim().split("\n") : []);
 
+/** The reply of a tool that wrote a file. */
+const REPLY = "Wrote file successfully.";
+
 /** One tool call as a version hands it to its part, and the plugin's end in that version. */
 interface Loaded {
   /** `agent` is the one that calls; its session has its name. */
   before(tool: string, args: unknown, agent?: string): Promise<void>;
-  after(tool: string, args: unknown): Promise<void>;
+  /** Returns the reply that the model reads. */
+  after(tool: string, args: unknown, agent?: string): Promise<string>;
   env(): Promise<Record<string, string>>;
   unload(): Promise<void>;
 }
 
 async function loadV1(directory: string): Promise<Loaded> {
   const hooks = (await entry.default.server({ directory } as never)) as any;
-  const facts = (tool: string, sessionID = "s") => ({ tool, sessionID, callID: "c" });
+  const facts = (tool: string, sessionID: string) => ({ tool, sessionID, callID: "c" });
   return {
     async before(tool, args, agent = "build") {
       await hooks["chat.message"]({ sessionID: agent }, { message: { agent }, parts: [] });
       await hooks["tool.execute.before"](facts(tool, agent), { args });
     },
-    after: (tool, args) => hooks["tool.execute.after"]({ ...facts(tool), args }, { title: "", output: "", metadata: {} }),
+    async after(tool, args, agent = "build") {
+      const output = { title: "", output: REPLY, metadata: {} };
+      await hooks["chat.message"]({ sessionID: agent }, { message: { agent }, parts: [] });
+      await hooks["tool.execute.after"]({ ...facts(tool, agent), args }, output);
+      return output.output;
+    },
     async env() {
       const output = { env: {} };
       await hooks["shell.env"]({ cwd: directory }, output);
@@ -67,7 +76,11 @@ async function loadV2(directory: string): Promise<Loaded> {
   const facts = (tool: string, input: unknown) => ({ tool, input, sessionID: "s", id: "c" });
   return {
     before: async (tool, args, agent = "build") => void (await hooks["execute.before"]({ ...facts(tool, args), agent })),
-    after: async (tool, args) => void (await hooks["execute.after"]({ ...facts(tool, args), status: "completed" })),
+    async after(tool, args, agent = "build") {
+      const event = { ...facts(tool, args), agent, status: "completed", result: { content: [{ type: "text", text: REPLY }] } };
+      await hooks["execute.after"](event);
+      return event.result.content.map(({ text }) => text).join("");
+    },
     async env() {
       const event = { env: {} };
       await hooks["create.before"](event);
@@ -79,6 +92,8 @@ async function loadV2(directory: string): Promise<Loaded> {
 
 const PARTS = { V1: loadV1, V2: loadV2 };
 const VERSIONS = ["V1", "V2"] as const;
+/** The call that starts the explorer in each version. */
+const START: Record<"V1" | "V2", [string, object]> = { V1: ["task", { subagent_type: EXPLORER }], V2: ["subagent", { agent: EXPLORER }] };
 const PATH_KEY = { V1: "filePath", V2: "path" };
 const goal = (version: "V1" | "V2", dir: string) => ({ [PATH_KEY[version]]: join(dir, "goal/goal.md"), content: `# Goal\n\n${COMPLETION_HEADING}\n` });
 
@@ -123,10 +138,10 @@ describe("both parts", () => {
     for (const version of VERSIONS) {
       const dir = project(`same-${version}`);
       const plugin = await PARTS[version](dir);
-      await plugin.before("skill", { name: BEFORE_TASK_SKILL });
+      await plugin.before(...START[version]);
       expect(ran(dir)).toEqual(["before_task"]);
-      await plugin.before("grep", { name: BEFORE_TASK_SKILL });
-      await plugin.before("skill", { name: "another-skill" });
+      await plugin.before("grep", START[version][1]);
+      await plugin.before("skill", { name: EXPLORER });
       await plugin.after("write", goal(version, dir));
       await plugin.after("read", goal(version, dir));
       await plugin.after("write", { ...goal(version, dir), content: "# Goal\n" });
@@ -134,11 +149,67 @@ describe("both parts", () => {
     }
   });
 
+  test("the reply of the write that finishes goal.md says whether after_goal passed, and what failed, in both", async () => {
+    for (const version of VERSIONS) {
+      const passed = await PARTS[version](project(`passed-${version}`));
+      expect(await passed.after("write", goal(version, "/p"))).toBe(`${REPLY}\n\nstride-opencode-lite: after_goal passed. Commands run: 1.`);
+      expect(await passed.after("write", { ...goal(version, "/p"), content: "# Goal" })).toBe(REPLY);
+      const failed = await PARTS[version](project(`failed-${version}`, { goal: "echo the reason; exit 4" }));
+      let reply = "";
+      await errorsOf(async () => (reply = await failed.after("write", goal(version, "/p"))));
+      for (const part of [`${REPLY}\n\n`, "after_goal failed", "exit code 4: echo the reason; exit 4", "the reason"]) expect(reply).toContain(part);
+    }
+  });
+
+  test("an agent of Lite's own that wrote a goal.md does not start after_goal, in both", async () => {
+    for (const version of VERSIONS) {
+      const dir = project(`own-${version}`);
+      const plugin = await PARTS[version](dir);
+      for (const agent of [DECOMPOSER, EXPLORER, REVIEWER]) {
+        expect(await plugin.after("write", goal(version, dir), agent)).toBe(REPLY);
+        expect(await plugin.after("patch", { patchText: `*** Add File: goal.md\n+${COMPLETION_HEADING}` }, agent)).toBe(REPLY);
+      }
+      expect(ran(dir)).toEqual([]);
+      expect(await plugin.after("write", goal(version, dir), "build")).toContain("after_goal passed");
+      expect(ran(dir)).toEqual(["after_goal"]);
+    }
+  });
+
+  test("a section that failed runs again when the agent is started again after a fix, in both", async () => {
+    for (const version of VERSIONS) {
+      const dir = project(`again-${version}`, { before: "test -f fixed && echo before_task >> ran.txt" });
+      const plugin = await PARTS[version](dir);
+      await expect(plugin.before(...START[version])).rejects.toThrow('"exit_code":1');
+      expect(ran(dir)).toEqual([]);
+      writeFileSync(join(dir, "fixed"), "");
+      await plugin.before(...START[version]);
+      expect(ran(dir)).toEqual(["before_task"]);
+    }
+  });
+
+  test("two agents started in one reply run their sections one after the other, in both", async () => {
+    for (const version of VERSIONS) {
+      const dir = project(`together-${version}`, { before: "echo start >> ran.txt; sleep 0.2; echo end >> ran.txt" });
+      const plugin = await PARTS[version](dir);
+      await Promise.all([plugin.before(...START[version]), plugin.before(...START[version])]);
+      expect(ran(dir)).toEqual(["start", "end", "start", "end"]);
+    }
+  });
+
+  test("a section that fails holds up neither the next one nor its result, in both", async () => {
+    for (const version of VERSIONS) {
+      const dir = project(`first-fails-${version}`, { before: "echo x >> ran.txt; test $(wc -l < ran.txt) -gt 1" });
+      const plugin = await PARTS[version](dir);
+      const results = await Promise.allSettled([plugin.before(...START[version]), plugin.before(...START[version])]);
+      expect(results.map(({ status }) => status)).toEqual(["rejected", "fulfilled"]);
+    }
+  });
+
   test("a blocking section that fails stops the call in both", async () => {
     for (const version of VERSIONS) {
       const dir = project(`stops-${version}`, { before: "echo no; false" });
       const plugin = await PARTS[version](dir);
-      await expect(plugin.before("skill", { name: BEFORE_TASK_SKILL })).rejects.toThrow('"hook":"before_task"');
+      await expect(plugin.before(...START[version])).rejects.toThrow('"hook":"before_task"');
     }
   });
 
@@ -180,7 +251,7 @@ describe("both parts", () => {
       const dir = project(`odd-${version}`);
       const plugin = await PARTS[version](dir);
       for (const args of [undefined, null, "goal.md", 7, true, [], [null], {}]) {
-        for (const tool of ["skill", "write", "edit", ""]) {
+        for (const tool of ["task", "subagent", "write", "edit", "patch", "apply_patch", ""]) {
           await plugin.before(tool, args);
           await plugin.after(tool, args);
         }
@@ -197,7 +268,7 @@ describe("both parts", () => {
         const dir = project(`${name}-${version}`, { marker });
         const plugin = await PARTS[version](dir);
         const said = await errorsOf(async () => {
-          await plugin.before("skill", { name: BEFORE_TASK_SKILL });
+          await plugin.before(...START[version]);
           await plugin.after("write", goal(version, dir));
         });
         expect(ran(dir)).toEqual([]);
@@ -212,16 +283,16 @@ describe("both parts", () => {
       const other = project(`other-${version}`);
       const [first, second, elsewhere] = [await PARTS[version](dir), await PARTS[version](dir), await PARTS[version](other)];
       const call = async () => {
-        for (const copy of [first, second]) await copy.before("skill", { name: BEFORE_TASK_SKILL });
+        for (const copy of [first, second]) await copy.before(...START[version]);
         for (const copy of [first, second]) await copy.after("write", goal(version, dir));
       };
       await call();
       expect(ran(dir)).toEqual(["before_task", "after_goal"]);
-      await elsewhere.before("skill", { name: BEFORE_TASK_SKILL });
+      await elsewhere.before(...START[version]);
       expect(ran(other)).toEqual(["before_task"]);
       await second.unload();
       await second.unload();
-      await first.before("skill", { name: BEFORE_TASK_SKILL });
+      await first.before(...START[version]);
       expect(ran(dir)).toEqual(["before_task", "after_goal", "before_task"]);
       await first.unload();
       await elsewhere.unload();
@@ -343,7 +414,7 @@ describe("the OpenCode 2 part", () => {
     const { hooks, ctx } = hostV2(dir, async () => { throw new Error("not here"); });
     await setup(ctx);
     const said = await errorsOf(async () => {
-      for (let i = 0; i < 2; i++) await hooks["execute.before"]({ tool: "skill", agent: "build", input: { name: BEFORE_TASK_SKILL } });
+      for (let i = 0; i < 2; i++) await hooks["execute.before"]({ tool: "subagent", agent: "build", input: START.V2[1] });
     });
     expect(said.split("the reviewer has no shell, because the plugin could not add its commands: Error: not here")).toHaveLength(2);
     expect(ran(dir)).toEqual(["before_task", "before_task"]);
@@ -366,11 +437,11 @@ describe("the OpenCode 2 part", () => {
       const said = await errorsOf(async () => (unload = await setup(ctx)));
       expect(said).toMatch(/^stride-opencode-lite: no hook section will run, because the plugin could not register its hooks: .*\n$/);
       // The hooks it did get do nothing, and a copy that works is not held back.
-      await hooks["execute.before"]?.({ tool: "skill", input: { name: BEFORE_TASK_SKILL } });
+      await hooks["execute.before"]?.({ tool: "subagent", input: START.V2[1] });
       await hooks["execute.after"]?.({ tool: "write", input: goal("V2", dir), status: "completed" });
       expect(ran(dir)).toEqual([]);
       unload();
-      await working.before("skill", { name: BEFORE_TASK_SKILL });
+      await working.before(...START.V2);
       expect(ran(dir)).toEqual(["before_task"]);
     }
     await errorsOf(async () => expect(await setup(undefined as never)).toBeFunction());
@@ -383,8 +454,31 @@ describe("the OpenCode 2 part", () => {
     let unload: unknown;
     expect(await errorsOf(async () => (unload = await setup(smaller as never)))).toBe("");
     expect(unload).toBeFunction();
-    await plugin.before("skill", { name: BEFORE_TASK_SKILL });
+    await plugin.before(...START.V1);
     expect(ran(dir)).toEqual(["before_task"]);
+  });
+
+  test("the text goes to the end of a reply in parts, and not into a reply that the model does not read", async () => {
+    const { hooks, ctx } = hostV2(project("parts"));
+    await setup(ctx);
+    const after = async (result: any, more = {}): Promise<any> => {
+      const event = { ...more, tool: "write", input: goal("V2", "/p"), status: "completed", result };
+      await hooks["execute.after"](event);
+      return event.result;
+    };
+    const image = { type: "image", data: "" };
+    const added = "\n\nstride-opencode-lite: after_goal passed. Commands run: 1.";
+    const parts = await after({ content: [{ type: "text", text: "a" }, image] });
+    expect(parts).toEqual({ content: [{ type: "text", text: `a${added}` }, image] });
+    const two = [{ type: "text", text: "a" }, image, { type: "text", text: "b" }];
+    expect(await after({ content: two })).toEqual({ content: [two[0], image, { type: "text", text: `b${added}` }] });
+    expect(await after({ content: [image] })).toEqual({ content: [image, { type: "text", text: added }] });
+    expect(await after({ content: "a" })).toEqual({ content: `a${added}` });
+    for (const result of [undefined, null, {}, { content: "" }, { content: [] }]) {
+      const before = structuredClone(result);
+      expect(await after(result)).toEqual(before);
+    }
+    expect(await after({ content: "a" }, { codemode: true })).toEqual({ content: "a" });
   });
 
   test("a write that did not complete runs no section", async () => {
@@ -399,7 +493,7 @@ describe("the OpenCode 2 part", () => {
     const dir = project("unloaded");
     const plugin = await loadV2(dir);
     await plugin.unload();
-    await plugin.before("skill", { name: BEFORE_TASK_SKILL });
+    await plugin.before(...START.V2);
     await plugin.after("write", goal("V2", dir));
     expect(ran(dir)).toEqual([]);
     expect(await plugin.env()).toEqual({});

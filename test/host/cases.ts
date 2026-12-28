@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 
 import { basename, dirname, join, resolve } from "node:path";
 import type { Kind, Typed } from "./drive";
 import { agentMark, type Action, type AgentPlay, type Play, type Playing, type Script } from "./model-server";
-import type { Host } from "./setup";
+import { PATCH_MODEL, type Host } from "./setup";
 
 export const REPO = resolve(import.meta.dir, "../..");
 const inRepo = (path: string) => readFileSync(join(REPO, path), "utf8");
@@ -28,7 +28,6 @@ export interface Known {
   /** What every problem of the case looks like while the fault is there. */
   because: RegExp;
 }
-const TRIGGERS = "Run before_task and after_task when the Lite explorer and reviewer start";
 const STARTS = "Say how the Lite skills start their agents in OpenCode 1 and OpenCode 2";
 const HELPERS = "Make the Lite creation helpers work in zsh, stop on bad input and need no yq";
 const WARNING = "Warn that OpenCode runs shell marks inside a Lite command's arguments";
@@ -60,7 +59,7 @@ const NO_SECRET = "nothing-secret-of-the-host-test";
 const GOAL = "# A made-up goal\n\n## Why\n\nThe host test works it.\n";
 const TASK = "# A made-up task\n\n## Acceptance criteria\n\nreadme.txt has a second line\n";
 
-/** A person's project: a git repository with a goal of one task, and what `install` puts there committed. */
+/** A person's project: a git repository with a goal of two tasks, and what `install` puts there committed. */
 export function makeProject(project: string, env: Record<string, string>, hooks: string, install: () => void): void {
   write(join(project, "readme.txt"), "one\n");
   write(join(project, ".gitignore"), ".stride-opencode-lite/\n.env*\n!.env.example\n.stride_auth.md\n");
@@ -69,6 +68,7 @@ export function makeProject(project: string, env: Record<string, string>, hooks:
   write(join(project, ".stride_lite.md"), hooks);
   write(join(project, "goal/goal.md"), GOAL);
   write(join(project, "goal/task1.md"), TASK);
+  write(join(project, "goal/task2.md"), TASK);
   install();
   const git = (...args: string[]) => run("git", args, project, env);
   git("init", "-q");
@@ -127,8 +127,8 @@ const answers: AgentPlay = {
 };
 
 /** Starts an agent and goes on when its answer has come. */
-function* dispatch(name: string, key: string, more = ""): Generator<Action, void, string> {
-  const result = yield { do: "agent", name, prompt: `${agentMark(name, key)}\n\ngoal/task1.md${more}` };
+function* dispatch(name: string, key: string, more = "", task = "goal/task1.md"): Generator<Action, void, string> {
+  const result = yield { do: "agent", name, prompt: `${agentMark(name, key)}\n\n${task}${more}` };
   if (!result.includes(ANSWER)) throw new Error(`the answer of ${name} did not come: ${result.slice(0, 500)}`);
 }
 
@@ -375,23 +375,114 @@ const absent: Case = {
 const started = (name: string) => `${name} starts`;
 
 const goal: Case = {
-  name: "a goal with one task runs before_task, after_task and after_goal, each at its place",
+  name: "a goal with two tasks runs before_task, after_task, before_task, after_task and after_goal in that order",
   key: "hk-goal",
   typed: message("hk-goal"),
   play: ({ project }) => ({
     agents: { [EXPLORER]: answers, [REVIEWER]: answers },
     *main() {
       yield* arm(project);
-      yield* dispatch(EXPLORER, "hk-goal");
-      yield* writes(join(project, "readme.txt"), "one\ntwo\n");
-      yield* dispatch(REVIEWER, "hk-goal");
-      yield* writes(join(project, "goal/task1.md"), TASK + DONE);
+      for (const task of ["goal/task1.md", "goal/task2.md"]) {
+        yield* dispatch(EXPLORER, "hk-goal", "", task);
+        yield* dispatch(REVIEWER, "hk-goal", "", task);
+        yield* writes(join(project, task), TASK + DONE);
+      }
       yield* finishGoal(project);
       return "finished";
     },
   }),
-  check: ({ playing: { flow } }) => differs("what ran", ["before_task", started(EXPLORER), "after_task", started(REVIEWER), "after_goal"], flow),
-  known: () => ({ task: TRIGGERS, because: new RegExp(`, got \\["${started(EXPLORER)}","${started(REVIEWER)}","after_goal"\\]$`) }),
+  check: ({ playing: { flow } }) => {
+    const task = ["before_task", started(EXPLORER), "after_task", started(REVIEWER)];
+    return differs("what ran", [...task, ...task, "after_goal"], flow);
+  },
+};
+
+const REASON = "the made-up reason of the host test";
+/**
+ * Makes one section of the project's hook file report that it ran and then fail.
+ * The reason and the exit code stand in a script, so that the command's own text
+ * does not hold them. Gives what puts the hook file back.
+ */
+export function failing(project: string, section: string): () => void {
+  const file = join(project, ".stride_lite.md");
+  const before = readFileSync(file, "utf8");
+  const start = `## ${section}\n\n\`\`\`bash\n`;
+  if (!before.includes(start)) throw new Error(`${file} has no section ${section}`);
+  const [head, rest] = before.split(start);
+  writeFileSync(join(project, "fails.sh"), `echo "${REASON}"\nexit 7\n`);
+  writeFileSync(file, `${head}${start}${rest.replace("\n```", "\nsh fails.sh\n```")}`);
+  return () => writeFileSync(file, before);
+}
+
+/** What is missing from what the model reads about a section that failed. */
+export const unsaid = (section: string, told = "") =>
+  Object.entries({ section, "exit code": /exit[ _]code\W+7\b/, reason: REASON })
+    .filter(([, part]) => (typeof part === "string" ? !told.includes(part) : !part.test(told)))
+    .map(([name]) => `the model is not told the ${name}: ${told.slice(0, 300)}`);
+
+const stopped = (section: string, agent: string): Case => {
+  const key = `hk-${section.replace("_", "-")}-fails`;
+  return {
+    name: `a failing ${section} keeps the ${agent === EXPLORER ? "explorer" : "reviewer"} from starting and the model gets the reason`,
+    key,
+    typed: message(key),
+    play: ({ project }) => ({
+      agents: { [agent]: answers },
+      *main() {
+        yield* arm(project);
+        const mend = failing(project, section);
+        yield { do: "agent", name: agent, prompt: `${agentMark(agent, key)}\n\ngoal/task1.md` };
+        mend();
+        yield* dispatch(agent, key, " again");
+        return "finished";
+      },
+    }),
+    check: ({ playing: { flow, steps } }) => [
+      ...differs("what ran", [section, section, started(agent)], flow),
+      ...unsaid(section, steps.filter(({ action }) => action.do === "agent")[0]?.result),
+    ],
+  };
+};
+
+const goalFails: Case = {
+  name: "a failing after_goal leaves goal.md written and tells the model",
+  key: "hk-ends-badly",
+  typed: message("hk-ends-badly"),
+  play: ({ project }) => ({
+    *main() {
+      yield* arm(project);
+      failing(project, "after_goal");
+      // It goes on only while the file is there as it was written.
+      yield* finishGoal(project);
+      return "finished";
+    },
+  }),
+  check: ({ playing: { flow, steps } }) => [...differs("what ran", ["after_goal"], flow), ...unsaid("after_goal", steps.at(-1)?.result)],
+};
+
+const patched: Case = {
+  name: "a model that is offered a patch tool finishes goal.md and after_goal runs",
+  key: "hk-patched",
+  typed: message("hk-patched"),
+  play({ project }) {
+    // Before OpenCode has seen the project.
+    write(join(project, "opencode.json"), JSON.stringify({ model: `fake/${PATCH_MODEL}` }));
+    return {
+      *main() {
+        yield* arm(project);
+        const path = "goal/goal.md";
+        const last = GOAL.trimEnd().split("\n").at(-1);
+        const added = DONE.trimEnd().split("\n").map((line) => `+${line}`).join("\n");
+        const result = yield { do: "patch", path, text: `*** Begin Patch\n*** Update File: ${path}\n@@\n ${last}\n${added}\n*** End Patch` };
+        if (readFileSync(join(project, path), "utf8") !== GOAL + DONE) throw new Error(`OpenCode did not apply the patch: ${result}`);
+        return "finished";
+      },
+    };
+  },
+  check: ({ playing: { flow, steps } }) => [
+    ...differs("what ran", ["after_goal"], flow),
+    ...(steps.at(-1)?.result.includes("after_goal passed") ? [] : ["the model is not told that after_goal passed"]),
+  ],
 };
 
 /** The two commands that the reviewer has. */
@@ -696,7 +787,7 @@ export type Install = "project" | "global" | "elsewhere";
 
 /** The cases worked after an install, in this order. */
 export const casesOf = (install: Install): Case[] =>
-  ({ project: [...COMMANDS, mark, waiting, loads, unfinished, checked, goal, reviews, refusals, range, limits, hookFileKept, tools, beside("hk-beside", "for all projects"), ownInit, initWrites, starts], global: [twice, beside("hk-within", "in the project"), helpers], elsewhere: [absent] })[install];
+  ({ project: [...COMMANDS, mark, waiting, loads, unfinished, checked, goal, stopped("before_task", EXPLORER), stopped("after_task", REVIEWER), goalFails, patched, reviews, refusals, range, limits, hookFileKept, tools, beside("hk-beside", "for all projects"), ownInit, initWrites, starts], global: [twice, beside("hk-within", "in the project"), helpers], elsewhere: [absent] })[install];
 
 /** What is wrong with a case: with its script, with a prompt it met, and what its own check finds. */
 export const problemsOf = (tested: Case, left: Left): string[] => {
