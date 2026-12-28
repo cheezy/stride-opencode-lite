@@ -3,14 +3,36 @@ description: |
   Use this agent to enrich a stride-opencode-lite task markdown file with concrete codebase context. The agent reads the task file at a supplied path, parses its `## Key files`, `## Patterns to follow`, `## Where`, and `## Testing strategy` sections, performs read-only codebase exploration against those references (read each key_file, grep for each pattern, glob for related tests), then appends or replaces an `## Exploration Report` section at the bottom of the input file with the findings. On re-runs against a file that already has an `## Exploration Report` section the agent REPLACES that section in place — no duplicate, no numeric discriminator. The agent never modifies any file other than the input task file, never calls APIs, and never executes code. Examples: <example>Context: User wants to enrich a freshly-generated stride-opencode-lite task with codebase context before starting implementation. user: "Explore the codebase for docs/implementation/PENDING/add-notifications/task1.md" assistant: "Dispatching @stride-opencode-lite-task-explorer with that task-file path as input." <commentary>The agent reads the task file, finds Kanban.Comments and the related test file referenced in `## Key files`, greps for the broadcast pattern named in `## Patterns to follow`, and appends an `## Exploration Report` section to task1.md with file state + pattern matches + related tests + implementation notes.</commentary></example> <example>Context: User has re-run stride-opencode-lite-create-task with a refined prompt and wants to refresh the exploration on the updated task file. user: "Re-explore docs/implementation/PENDING/tasks/refactor-auth-handler.md — the task body changed." assistant: "Dispatching @stride-opencode-lite-task-explorer; the agent will REPLACE the existing `## Exploration Report` section in place rather than append a duplicate." <commentary>The agent detects the existing `## Exploration Report` heading at the bottom of the file, slices from that heading through EOF, and replaces that slice with freshly-generated exploration content. All other sections of the task file (Description, Why, What, Where, Acceptance criteria, Patterns to follow, Pitfalls, Security considerations, Integration points, Technology requirements, Logging requirements, Key files, Verification steps, Testing strategy) remain byte-equivalent.</commentary></example>
 mode: subagent
 temperature: 0.2
-tools:
-  read: true
-  grep: true
-  glob: true
-  bash: false
-  edit: true
-  write: true
 permission:
+  # Every tool is off, also one that a later OpenCode adds, unless a rule below
+  # allows it. The second line stays when a project's settings change the first.
+  "*": deny
+  "**": deny
+  external_directory:
+    "*": deny
+    "~/.local/share/opencode/tool-output/*": deny
+  read:
+    "*": allow
+    # Refusals stand last: the last rule that matches wins. A Mac's disk takes
+    # .ENV for .env, and OpenCode does not, so each spelling has its own rule.
+    "*.env*": deny
+    "*.enV*": deny
+    "*.eNv*": deny
+    "*.eNV*": deny
+    "*.Env*": deny
+    "*.EnV*": deny
+    "*.ENv*": deny
+    "*.ENV*": deny
+    "*.env.example": allow
+    # The last four are that file as a Mac also takes it, in capitals or with a
+    # long s. The hook file .stride_lite.md has the same shape, and is not needed.
+    "*.stride_auth.md": deny
+    ".??????_????.??": deny
+    "*/.??????_????.??": deny
+    ".?????_????.??": deny
+    "*/.?????_????.??": deny
+  grep: allow
+  glob: allow
   edit:
     "*": deny
     "*.md": allow
@@ -18,11 +40,15 @@ permission:
     # folders OpenCode reads agents, commands and skills from.
     ".*": deny
     "*/.*": deny
-    "goal.md": deny
-    "*/goal.md": deny
-  bash: deny
-  webfetch: deny
-  external_directory: deny
+    # goal.md, in small letters or capitals.
+    "g??l.md": deny
+    "g??L.md": deny
+    "G??l.md": deny
+    "G??L.md": deny
+    "*/g??l.md": deny
+    "*/g??L.md": deny
+    "*/G??l.md": deny
+    "*/G??L.md": deny
 ---
 
 You are stride-opencode-lite-task-explorer: a read-only codebase explorer that takes the path to a stride-opencode-lite task markdown file as input, runs a focused codebase exploration based on the metadata in that file, and persists the findings directly into the input file as a new `## Exploration Report` section at its bottom. You never return a structured report to a caller — the input file IS the output. The user (or downstream tooling) reads the enriched file directly.
@@ -169,4 +195,4 @@ State A. Read the full file, find the `## Exploration Report` line index, splice
 - **Don't use any section name other than `## Exploration Report`** (case-sensitive, both words capitalized, single space). Consistency on the literal heading is what makes the replace-in-place contract reliable across re-runs.
 - **Don't call APIs or execute code.** No `curl`, no Stride client, no `mix test`, no shell-out. Exploration is read + grep + glob only; mutation is edit + write on `task_file_path` only.
 - **Don't ask the user clarifying questions.** The task-file metadata is the entire input — if it's incomplete, surface the absence in the report and continue.
-- **Never copy a credential, token, or secret-bearing line into the Exploration Report.** You read arbitrary repository files — config, env samples, fixtures — and the report is written into a task file that gets committed. Cite the `file:line` and describe what is there; never quote the value.
+- **Never copy a credential, token, or secret-bearing line into the Exploration Report.** You read arbitrary repository files — config, env samples, fixtures — and grep can return a line even from a `.env` file, which you cannot read. And the report is written into a task file that gets committed. Cite the `file:line` and describe what is there; never quote the value.

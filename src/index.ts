@@ -27,6 +27,7 @@ import { basename, resolve } from "node:path";
 
 import type { Plugin } from "@opencode-ai/plugin";
 
+import { allowInSettings, checkAgentCall, isLite } from "./agent-limits";
 import { gateHookExecution } from "./gate";
 import { parseStrideLiteFile, type HookName } from "./parser";
 import { executeHookCommands, hookExitCode, type HookResult } from "./hook-exec";
@@ -401,12 +402,24 @@ export function createHandlers(projectDir: string): Handlers {
  * project the session is actually working in.
  */
 export const StrideOpenCodeLitePlugin: Plugin = async (input) => {
-  const { before, after, unload } = createHandlers(input?.directory ?? input?.worktree ?? process.cwd());
+  const directory = input?.directory ?? input?.worktree ?? process.cwd();
+  const { before, after, unload } = createHandlers(directory);
   // Read once: a copy updated on disk is not the one that is running.
   const active = hooksActiveValue();
 
+  /** The agent of each session that one of Lite's agents works in: a tool call here names only its session. */
+  const agents = new Map<string, string>();
+
   return {
-    "tool.execute.before": before,
+    config: async (settings) => allowInSettings(settings),
+    "chat.message": async ({ sessionID }, { message: { agent } }) => {
+      if (isLite(agent)) agents.set(sessionID, agent);
+      else agents.delete(sessionID);
+    },
+    "tool.execute.before": async (call, output) => {
+      checkAgentCall(agents.get(call.sessionID), call.tool, output.args, directory);
+      await before(call, output);
+    },
     "tool.execute.after": after,
     "shell.env": async (_input, output) => {
       output.env[HOOKS_ACTIVE_ENV] = active;

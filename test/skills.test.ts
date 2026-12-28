@@ -1,6 +1,11 @@
-import { describe, expect, it } from "bun:test";
+import { afterAll, describe, expect, it } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { readdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+import { REVIEWER_COMMANDS } from "../src/agent-limits";
 
 /**
  * Static shape checks for the ported skills.
@@ -258,6 +263,153 @@ describe("the init skill", () => {
       expect(source).toContain(section);
       expect(parser).toContain(section.replace("## ", '"'));
     }
+  });
+});
+
+describe("the changes the workflow hands to the reviewer", () => {
+  const root = mkdtempSync(join(tmpdir(), "lite-review-diff-"));
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+  const git = (cwd: string, ...args: string[]) => {
+    const { status, stdout, stderr } = spawnSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args], { cwd, encoding: "utf8" });
+    if (status !== 0) throw new Error(stderr);
+    return stdout.trim();
+  };
+
+  /** The block of Step 6, with the commit put in, as a shell runs it in a project. */
+  async function handOver(shell: string, cwd: string, commit: string) {
+    const blocks = [...(await readSkill("stride-opencode-lite-workflow")).matchAll(/^```bash\n([\s\S]*?)^```$/gm)].map(([, block]) => block).filter((block) => block.includes("diff_file="));
+    expect(blocks).toHaveLength(1);
+    // Before it runs: only this folder is written to, and the commit has one place.
+    expect(blocks[0]).toStartWith("folder=.stride-opencode-lite\n[ ! -L \"$folder\" ] &&\n");
+    expect(blocks[0].split("'<commit>'")).toHaveLength(2);
+    const { status, stdout } = spawnSync(shell, ["-c", blocks[0].replace("<commit>", commit)], { cwd, encoding: "utf8" });
+    const file = join(cwd, ".stride-opencode-lite/review.diff");
+    return { status, stdout, diff: existsSync(file) ? readFileSync(file, "utf8") : "" };
+  }
+
+  /** A project with one commit, and that commit. */
+  function project(name: string) {
+    const cwd = join(root, name);
+    mkdirSync(cwd);
+    writeFileSync(join(cwd, "a.txt"), "one\n");
+    git(cwd, "init", "-q");
+    git(cwd, "add", ".");
+    git(cwd, "commit", "-qm", "start");
+    return { cwd, start: git(cwd, "rev-parse", "HEAD") };
+  }
+  const SHELLS = ["bash", "zsh"].filter((shell) => Bun.which(shell));
+
+  it("holds what the task committed, what it did not commit and the names of new files, and git does not see the file", async () => {
+    for (const shell of SHELLS) {
+      const { cwd, start } = project(`all-${shell}`);
+      writeFileSync(join(cwd, "a.txt"), "one\ncommitted\n");
+      git(cwd, "commit", "-qam", "task");
+      writeFileSync(join(cwd, "a.txt"), "one\ncommitted\nnot committed\n");
+      writeFileSync(join(cwd, "new.txt"), "new\n");
+      const { status, stdout, diff } = await handOver(shell, cwd, start);
+      expect([shell, status, stdout]).toEqual([shell, 0, "diff_file=.stride-opencode-lite/review.diff\n"]);
+      expect(diff).toStartWith(" M a.txt\n?? new.txt\ndiff --git a/a.txt b/a.txt\n");
+      expect(diff).toContain("+committed\n+not committed\n");
+      expect(git(cwd, "status", "--short", "-uall")).toBe("M a.txt\n?? new.txt");
+    }
+  });
+
+  it("holds a diff that is longer than one tool reply, whole", async () => {
+    const { cwd, start } = project("long");
+    const lines = Array.from({ length: 6000 }, (_, i) => `line ${i} of a long change`);
+    writeFileSync(join(cwd, "a.txt"), `one\n${lines.join("\n")}\n`);
+    const { diff } = await handOver("bash", cwd, start);
+    expect(diff.length).toBeGreaterThan(100_000);
+    expect(diff.trimEnd().split("\n").slice(-6000)).toEqual(lines.map((line) => `+${line}`));
+  });
+
+  it("starts no file monitor, index hook, diff program or text converter of the repository's settings, and writes through no link", async () => {
+    const { cwd } = project("hostile");
+    writeFileSync(join(cwd, "same.txt"), "same\n");
+    git(cwd, "add", "same.txt");
+    git(cwd, "commit", "-qm", "one more file");
+    const start = git(cwd, "rev-parse", "HEAD");
+    writeFileSync(join(cwd, ".gitattributes"), "*.txt diff=theirs\n");
+    git(cwd, "config", "diff.external", "touch external-ran #");
+    git(cwd, "config", "diff.theirs.textconv", "touch textconv-ran #");
+    git(cwd, "config", "core.fsmonitor", "touch fsmonitor-ran #");
+    writeFileSync(join(cwd, ".git/hooks/post-index-change"), "#!/bin/sh\ntouch hook-ran\n", { mode: 0o755 });
+    // A file with another time and its old content makes git bring its index up to date.
+    utimesSync(join(cwd, "same.txt"), new Date(), new Date(Date.now() - 60_000));
+    mkdirSync(join(cwd, ".stride-opencode-lite"));
+    writeFileSync(join(cwd, "theirs.md"), "theirs\n");
+    for (const name of ["review.diff", ".gitignore"]) symlinkSync("../theirs.md", join(cwd, ".stride-opencode-lite", name));
+    writeFileSync(join(cwd, "a.txt"), "one\ntwo\n");
+    expect((await handOver("bash", cwd, start)).diff).toContain("+two\n");
+    expect(readFileSync(join(cwd, "theirs.md"), "utf8")).toBe("theirs\n");
+    for (const file of ["external-ran", "textconv-ran", "fsmonitor-ran", "hook-ran"]) expect([file, existsSync(join(cwd, file))]).toEqual([file, false]);
+
+    rmSync(join(cwd, ".stride-opencode-lite"), { recursive: true });
+    const elsewhere = join(root, "elsewhere");
+    mkdirSync(elsewhere);
+    symlinkSync(elsewhere, join(cwd, ".stride-opencode-lite"));
+    expect(await handOver("bash", cwd, start)).toEqual({ status: 1, stdout: "", diff: "" });
+    expect(await readdir(elsewhere)).toEqual([]);
+  });
+
+  it("starts none of these programs of a submodule either, and leaves its index alone, as the reviewer's commands do", async () => {
+    const { cwd } = project("hostile-submodule");
+    const lib = project("submodule-source").cwd;
+    writeFileSync(join(lib, "same.txt"), "same\n");
+    writeFileSync(join(lib, "a.txt"), "one\n");
+    writeFileSync(join(lib, ".gitattributes"), "*.txt diff=theirs\n");
+    git(lib, "add", ".");
+    git(lib, "commit", "-qm", "files");
+    git(cwd, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", lib, "sub");
+    git(cwd, "commit", "-qm", "a submodule");
+    const start = git(cwd, "rev-parse", "HEAD");
+    git(cwd, "config", "diff.submodule", "diff");
+    const own = join(cwd, ".git/modules/sub");
+    const ran = join(root, "submodule-ran");
+    git(join(cwd, "sub"), "config", "diff.external", `echo external >> '${ran}' #`);
+    git(join(cwd, "sub"), "config", "diff.theirs.textconv", `echo textconv >> '${ran}' #`);
+    git(join(cwd, "sub"), "config", "core.fsmonitor", `echo fsmonitor >> '${ran}' #`);
+    mkdirSync(join(own, "hooks"), { recursive: true });
+    writeFileSync(join(own, "hooks/post-index-change"), `#!/bin/sh\necho hook >> '${ran}'\n`, { mode: 0o755 });
+    writeFileSync(join(cwd, "sub/a.txt"), "one\ntwo\n");
+    const index = readFileSync(join(own, "index"));
+    const commands = REVIEWER_COMMANDS.map((command) => () => Bun.spawnSync(["sh", "-c", command], { cwd }).stdout.toString());
+    for (const show of [...commands, async () => (await handOver("bash", cwd, start)).diff]) {
+      utimesSync(join(cwd, "sub/same.txt"), new Date(), new Date(Date.now() - 60_000));
+      expect(await show()).toContain("sub");
+      expect(existsSync(ran) ? readFileSync(ran, "utf8") : "").toBe("");
+      expect(readFileSync(join(own, "index")).equals(index)).toBe(true);
+    }
+  });
+
+  it("does not print the file's name for a commit that is missing, empty or an option, or outside a repository", async () => {
+    const { cwd } = project("wrong");
+    for (const commit of ["", "0123456789", "--output=written.txt"]) {
+      const { status, stdout } = await handOver("bash", cwd, commit);
+      expect([commit, status === 0, stdout]).toEqual([commit, false, ""]);
+    }
+    expect(existsSync(join(cwd, "written.txt"))).toBe(false);
+    const bare = join(root, "no-git");
+    mkdirSync(bare);
+    expect((await handOver("bash", bare, "HEAD")).stdout).toBe("");
+  });
+
+  it("notes the commit before the first change, names the file in the call and removes it after the review", async () => {
+    const text = await readSkill("stride-opencode-lite-workflow");
+    const at = (words: string) => {
+      expect([words, text.split(words).length - 1]).toEqual([words, 1]);
+      return text.indexOf(words);
+    };
+    const order = [
+      "Before a task's first change, note the commit it starts from: `git rev-parse HEAD`.",
+      "echo \"diff_file=$folder/review.diff\"",
+      "and the `diff_file=…` line that the block printed",
+      "When it has returned, remove the file with `rm -f .stride-opencode-lite/review.diff`.",
+      "### Step 7 — Review-loop decision",
+    ].map(at);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    // Every early stop clears it too.
+    at("rm -f .stride-opencode-lite/.orchestrator_active .stride-opencode-lite/review.diff\n");
   });
 });
 

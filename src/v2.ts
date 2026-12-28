@@ -4,11 +4,14 @@
 // A throw in `execute.before` stops the call. A throw in `execute.after` is a
 // defect in OpenCode 2 rather than a tool error (packages/plugin/src/promise/adapter.ts
 // at v2.6.7), and the handler for it never throws.
+import { allowInAgents, checkAgentCall, keepOwnTools, type AgentDraft } from "./agent-limits";
 import { HOOKS_ACTIVE_ENV, hooksActiveValue } from "./hooks-active";
 import { createHandlers, type Handlers } from "./index";
 
 interface ToolEvent {
   tool: string;
+  /** The agent that calls. */
+  agent?: string;
   /** What the model wrote, so it can be anything. */
   input: unknown;
   /** Only after the call. */
@@ -19,6 +22,9 @@ interface ToolEvent {
 export interface V2Context {
   location: { directory: string };
   tool: { hook(name: "execute.before" | "execute.after", run: (event: ToolEvent) => Promise<void>): Promise<unknown> };
+  /** Runs before each request to the model, with the tools by their names. */
+  session: { hook(name: "context", run: (event: { agent?: string; tools?: unknown }) => void): Promise<unknown> };
+  agent: { transform(change: (draft: AgentDraft) => void): Promise<unknown> };
   shell: { hook(name: "create.before", run: (event: { env: Record<string, string> }) => void): Promise<unknown> };
 }
 
@@ -41,18 +47,35 @@ export async function setup(ctx: V2Context): Promise<() => void> {
   let ready = false;
   // Read once: a copy updated on disk is not the one that is running.
   const active = hooksActiveValue();
+
+  /**
+   * Gives the reviewer its commands, at the first tool call. OpenCode reads its
+   * agent files after it loads plugins, so an earlier change finds no reviewer.
+   * An agent is started by a tool call, so its own start is soon enough.
+   */
+  let added: Promise<unknown> | undefined;
+  const addCommands = async () => {
+    try {
+      await ctx.agent.transform(allowInAgents);
+    } catch (error) {
+      process.stderr.write(`stride-opencode-lite: the reviewer has no shell, because the plugin could not add its commands: ${String(error)}\n`);
+    }
+  };
   try {
     const { directory } = ctx.location;
     if (typeof directory !== "string") throw new Error("OpenCode named no project folder");
     const own = (handlers = createHandlers(directory));
 
-    await ctx.tool.hook("execute.before", async ({ tool, input }) => {
+    await ctx.tool.hook("execute.before", async ({ tool, agent, input }) => {
+      checkAgentCall(agent, tool, input, directory);
+      await (added ??= addCommands());
       await own.before({ tool, args: input });
     });
     await ctx.tool.hook("execute.after", async ({ tool, input, status }) => {
       // OpenCode 1 does not report a call that failed either.
       if (status === "completed") await own.after({ tool, args: input });
     });
+    await ctx.session.hook("context", ({ agent, tools }) => keepOwnTools(agent, tools));
     await ctx.shell.hook("create.before", ({ env }) => {
       if (ready) env[HOOKS_ACTIVE_ENV] = active;
     });

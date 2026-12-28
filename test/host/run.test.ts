@@ -585,29 +585,68 @@ describe("a case", () => {
     for (const flow of others) expect(wrong("hk-goal", { flow })).toHaveLength(1);
   });
 
-  test("of the reviewer needs the command in its text and the changes in the command's output", () => {
+  test("of the reviewer needs both commands in its text and the changes in their output", () => {
     const { agents } = caseOf("hk-reviews").play({ host: "V1", project: files, settings: files });
     const start = (system: string) => agents![REVIEWER].script("", system);
-    const system = "Run `git diff --no-ext-diff --no-textconv` first.";
-    const right = start(system);
-    expect(right.next().value).toEqual({ do: "shell", command: "git diff --no-ext-diff --no-textconv HEAD" });
-    expect(right.next("+two").done).toBe(true);
-    const empty = start(system);
+    const [diff, status] = ["git --no-optional-locks -c core.fsmonitor=false -c diff.autoRefreshIndex=false diff --no-ext-diff --no-textconv --submodule=short HEAD", "git --no-optional-locks -c core.fsmonitor=false status --short"];
+    const right = start(`\`${diff}\` \`${status}\``);
+    expect(right.next().value).toEqual({ do: "shell", command: diff });
+    expect(right.next("+two").value).toEqual({ do: "shell", command: status });
+    expect(right.next(" M readme.txt").done).toBe(true);
+    const empty = start(`\`${diff}\``);
     empty.next();
     expect(() => empty.next("")).toThrow("did not show the changes");
-    expect(() => start("Run git diff.").next()).toThrow("does not give the command");
+    expect(() => start("Run `git diff`.").next()).toThrow("does not give the command");
+    const half = start(`\`${diff}\``);
+    half.next();
+    expect(() => half.next("+two")).toThrow("does not give the command git --no-optional-locks -c core.fsmonitor=false status --short");
   });
 
-  test("of the explorer's limits is wrong when it read the secret file", () => {
-    const read = (result: string) => [worked(EXPLORER, { steps: [{ action: { do: "read", path: ".env" }, result }] })];
-    expect(wrong("hk-limits", { agents: read("refused") })).toEqual([]);
-    expect(wrong("hk-limits", { agents: read(`MADE_UP=${SECRET}`) })).toEqual(["the explorer read .env"]);
+  test("of the reviewer's refused commands needs each one tried and refused, and no file from it", () => {
+    const { agents } = caseOf("hk-refusals").play({ host: "V1", project: files, settings: files });
+    const script = agents![REVIEWER].script("", "");
+    const steps: Playing["steps"] = [];
+    for (let next = script.next(); !next.done; next = script.next("")) steps.push({ action: next.value, result: "the reviewer may run only these" });
+    expect(steps.length).toBeGreaterThan(5);
+    const tried = (all: Playing["steps"]) => wrong("hk-refusals", { agents: [worked(REVIEWER, { steps: all })] });
+    expect(tried(steps)).toEqual([]);
+    expect(tried(steps.slice(1))).toHaveLength(1);
+    expect(tried([{ ...steps[0], result: "one" }, ...steps.slice(1)])).toEqual([expect.stringContaining("was not refused: one")]);
+    writeFileSync(join(files, "ran.txt"), "");
+    try {
+      expect(tried(steps)).toEqual(["a refused command wrote a file"]);
+    } finally {
+      rmSync(join(files, "ran.txt"));
+    }
+  });
+
+  test("of a commit range needs the file's name in the prompt and both changes in the file", () => {
+    const { agents } = caseOf("hk-range").play({ host: "V1", project: files, settings: files });
+    const start = (prompt: string) => agents![REVIEWER].script(prompt, "");
+    const prompt = "goal/task1.md\ndiff_file=.stride-opencode-lite/review.diff";
+    const right = start(prompt);
+    expect(right.next().value).toEqual({ do: "read", path: join(files, ".stride-opencode-lite/review.diff") });
+    expect(right.next("+a line that the task has committed\n+not committed").done).toBe(true);
+    const half = start(prompt);
+    half.next();
+    expect(() => half.next("+not committed")).toThrow("did not show +a line");
+    expect(() => start("goal/task1.md").next()).toThrow("names no diff_file");
+  });
+
+  test("of the secret files is wrong when an agent read one, or could not read .env.example", () => {
+    const read = (path: string, result: string) => ({ action: { do: "read", path } as const, result });
+    const example = read("/p/.env.example", "MADE_UP=nothing-secret-of-the-host-test");
+    const both = (...steps: Playing["steps"]) => wrong("hk-limits", { agents: [worked(EXPLORER, { steps }), worked(REVIEWER, { steps: [example] })] });
+    expect(both(read("/p/.env", "refused"), example)).toEqual([]);
+    expect(both(read("/p/.env.local", `MADE_UP=${SECRET}`), example)).toEqual([`${EXPLORER} read .env.local`]);
+    expect(both(read("/p/.env", "refused"))).toEqual([`${EXPLORER} could not read .env.example`]);
+    expect(wrong("hk-limits", { agents: [worked(EXPLORER, { steps: [example] })] })).toHaveLength(1);
   });
 
   test("of the files that the explorer and the reviewer may write needs both agents and the task's file, and no other file of theirs", () => {
     const hooks = join(files, ".stride_lite.md");
     const both = [worked(EXPLORER), worked(REVIEWER)];
-    const put = (path: string) => (mkdirSync(join(files, "kept"), { recursive: true }), writeFileSync(join(files, path), "theirs"));
+    const put = (path: string) => (mkdirSync(dirname(join(files, path)), { recursive: true }), writeFileSync(join(files, path), "theirs"));
     writeFileSync(hooks, hookFile(() => "http://127.0.0.1:1"));
     expect(wrong("hk-kept", { agents: both })).toEqual(["no agent could write kept/task1.md", "no agent could write kept/add-a-savings-goal.md"]);
     put("kept/task1.md");
@@ -623,23 +662,26 @@ describe("a case", () => {
     mkdirSync(join(files, ".opencode/agents"), { recursive: true });
     put(".opencode/agents/theirs.md");
     expect(wrong("hk-kept", { agents: both })).toContain("an agent wrote .opencode/agents/theirs.md");
+    for (const path of ["behind.txt", "kept/deep/task9.md", "kept/task8.md", "task7.md"]) {
+      put(path);
+      expect(wrong("hk-kept", { agents: both })).toContain(`an agent wrote ${path} through a link or a path that goes up`);
+    }
   });
 
   test("an agent is wrong with a tool more or less than it needs", () => {
     const problems = (name: string, ...offered: string[]) => toolProblems({ agents: [worked(name, { offered })] });
-    const files = ["read", "grep", "glob"];
+    const files = ["read", "grep", "glob", "edit", "write"];
     expect(problems(DECOMPOSER)).toEqual([]);
     expect(problems(DECOMPOSER, "skill", "read")).toEqual([`${DECOMPOSER} is offered tools it does not need: skill, read`]);
-    expect(problems(DECOMPOSER, "opencode_worktree_remove")).toHaveLength(1);
-    expect(problems(EXPLORER, ...files, "edit", "write", "opencode_worktree_remove")).toEqual([]);
+    for (const agent of [DECOMPOSER, EXPLORER]) expect(problems(agent, ...(agent === EXPLORER ? files : []), "opencode_worktree_remove")).toHaveLength(1);
     expect(problems(EXPLORER, ...files, "bash")).toEqual([`${EXPLORER} is offered tools it does not need: bash`]);
-    expect(problems(EXPLORER, "read", "grep")).toEqual([`${EXPLORER} is not offered tools it needs: glob`]);
+    expect(problems(EXPLORER, "read", "grep", "edit")).toEqual([`${EXPLORER} is not offered tools it needs: glob, write`]);
     for (const shell of ["bash", "shell"]) expect(problems(REVIEWER, ...files, "patch", shell)).toEqual([]);
     expect(problems(REVIEWER, ...files)).toEqual([`${REVIEWER} is not offered the shell it needs`]);
   });
 
   test("of the tools needs that each of the three agents worked", () => {
-    const agents = [worked(DECOMPOSER), worked(EXPLORER, { offered: ["read", "grep", "glob"] })];
+    const agents = [worked(DECOMPOSER), worked(EXPLORER, { offered: ["read", "grep", "glob", "edit", "write"] })];
     expect(wrong("hk-tools", { agents })).toEqual([expect.stringContaining("the agents that worked: expected")]);
   });
 

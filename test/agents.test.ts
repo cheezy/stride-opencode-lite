@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
+import { REVIEWER_COMMANDS } from "../src/agent-limits";
 
 /**
  * Static shape checks for the three agent definitions.
@@ -12,45 +13,14 @@ import { join } from "node:path";
  * definition contains nothing executable. Saying so plainly is better than
  * implying equivalent coverage.
  *
- * What it cannot establish, and what therefore stays a known gap in AGENTS.md:
- * that OpenCode honours the `tools` map at all, what an omitted `tools` key
- * would mean, that `@stride-opencode-lite-task-explorer` resolves in a live session, and that the
- * agents behave as their bodies document. All three need a running OpenCode
- * session.
+ * What OpenCode makes of these files is the host test's part (test/host/): it
+ * runs both versions and tries each limit.
  */
 
 const repoRoot = new URL("..", import.meta.url).pathname;
 const agentsDir = join(repoRoot, "agents");
 
 const AGENTS = ["stride-opencode-lite-create-decomposer", "stride-opencode-lite-task-explorer", "stride-opencode-lite-task-reviewer"] as const;
-
-/** The tool grant each agent must declare — the security boundary of this layer. */
-const EXPECTED_TOOLS: Record<string, Record<string, boolean>> = {
-  "stride-opencode-lite-create-decomposer": {
-    read: false,
-    grep: false,
-    glob: false,
-    bash: false,
-    edit: false,
-    write: false,
-  },
-  "stride-opencode-lite-task-explorer": {
-    read: true,
-    grep: true,
-    glob: true,
-    bash: false,
-    edit: true,
-    write: true,
-  },
-  "stride-opencode-lite-task-reviewer": {
-    read: true,
-    grep: true,
-    glob: true,
-    bash: true,
-    edit: true,
-    write: true,
-  },
-};
 
 const readAgent = async (name: string): Promise<string> =>
   Bun.file(join(agentsDir, `${name}.md`)).text();
@@ -66,14 +36,6 @@ const frontmatter = (source: string): string => {
   const match = source.match(/^---\n([\s\S]*?)\n---\n/);
   expect(match).not.toBeNull();
   return match![1]!;
-};
-
-const toolMap = (source: string): Record<string, boolean> => {
-  const block = frontmatter(source).match(/^tools:\n((?:[ \t]+\w+:[ \t]*\w+\n?)+)/m);
-  expect(block).not.toBeNull();
-
-  const entries = [...block![1]!.matchAll(/^[ \t]+(\w+):[ \t]*(true|false)\s*$/gm)];
-  return Object.fromEntries(entries.map((m) => [m[1]!, m[2] === "true"]));
 };
 
 /** Slice one `## ` section, so an assertion cannot be satisfied by prose elsewhere. */
@@ -127,15 +89,6 @@ describe.each([...AGENTS])("%s", (name: string) => {
     expect(fm).not.toMatch(/^model:/m);
   });
 
-  it("declares exactly the six tool keys with the required grants", async () => {
-    const tools = toolMap(await readAgent(name));
-
-    // The grants ARE the security boundary of the agent layer, so this asserts
-    // the whole vector rather than spot-checking. It fails loudly if someone
-    // later "simplifies" the decomposer by deleting its all-false map.
-    expect(tools).toEqual(EXPECTED_TOOLS[name]!);
-  });
-
   it("instructs the agent never to copy secrets into its output", async () => {
     // Added by this port; the stride-lite sources carry no secret-handling
     // instruction at all.
@@ -153,99 +106,166 @@ describe.each([...AGENTS])("%s", (name: string) => {
   });
 });
 
-describe("stride-opencode-lite-task-reviewer bash scope", () => {
-  it("keeps the section and every prohibition family", async () => {
-    // Scoped to the section, and matched on backticked tokens. Matching the
-    // whole file made 9 of these inert: `nc` matched "since", `rm` matched
-    // "format", and `mix test` / `git diff` are restated elsewhere, so each
-    // family survived only via whichever member happened to be a rare string.
-    const scope = section(await readAgent("stride-opencode-lite-task-reviewer"), "## Bash scope");
-
-    for (const prohibited of [
-      "`mix test`",
-      "`npm test`",
-      "`cargo test`",
-      "`curl`",
-      "`wget`",
-      "`nc`",
-      "`git commit`",
-      "`git push`",
-      "`git checkout`",
-      "`git reset`",
-      "`git merge`",
-      "`git rebase`",
-      "`rm`",
-      "`mv`",
-      "`cp`",
-      "`git config`",
-      "`git bisect run`",
-      "`git submodule update`",
-      "Anything not in the",
-    ]) {
-      expect(scope).toContain(prohibited);
-    }
+describe("stride-opencode-lite-task-reviewer shell scope", () => {
+  it("names exactly the two commands that the plugin allows, and no other git command", async () => {
+    const source = await readAgent("stride-opencode-lite-task-reviewer");
+    const named = [...section(source, "## Shell scope").matchAll(/^- `([^`]+)`/gm)].map(([, command]) => command);
+    expect(named).toEqual([...REVIEWER_COMMANDS]);
+    const others = [...bodyOnly(source).matchAll(/`(git [^`]+)`/g)].map(([, command]) => command).filter((command) => !named.includes(command));
+    expect(others).toEqual([]);
   });
 
-  it("keeps the read-only git allowances, with the external-diff flags", async () => {
-    const scope = section(await readAgent("stride-opencode-lite-task-reviewer"), "## Bash scope");
-
-    for (const allowed of ["`git log", "`git rev-parse", "`git show"]) {
-      expect(scope).toContain(allowed);
-    }
-
-    // Without these a plain `git diff` honours diff.external / textconv /
-    // GIT_EXTERNAL_DIFF, so the ALLOWED command becomes the execution sink.
-    expect(scope).toContain("git diff --no-ext-diff --no-textconv");
-    expect(scope).toContain("diff.external");
+  it("says what to do without a shell, with a range and with a diff file", async () => {
+    const body = bodyOnly(await readAgent("stride-opencode-lite-task-reviewer"));
+    expect(body).toContain("| `diff_file` | string | no |");
+    expect(body).toContain("You cannot read a range of commits yourself.");
+    expect(body).toContain("review nothing and leave the task file as it is");
+    expect(body).not.toContain("diff_range");
   });
 });
 
+type Rules = Record<string, string | Record<string, string>>;
+
+/** What each agent may use, by the names of `permission`. `edit` also stands for the tool `write`. The plugin adds the reviewer's shell: src/agent-limits.test.ts. */
+const ALLOWED: Record<string, string[]> = {
+  "stride-opencode-lite-create-decomposer": [],
+  "stride-opencode-lite-task-explorer": ["edit", "glob", "grep", "read"],
+  "stride-opencode-lite-task-reviewer": ["edit", "glob", "grep", "read"],
+};
+
+const FILE_AGENTS = ["stride-opencode-lite-task-explorer", "stride-opencode-lite-task-reviewer"] as const;
+
+/** As OpenCode matches: `*` is any text, a slash too, and `?` is one character. */
+const matches = (pattern: string, text: string) =>
+  new RegExp(`^${pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".")}$`, "s").test(text);
+
+/** The answer of a permission block for one tool and one path or command: the last rule that matches wins. */
+const answer = (permission: Rules, tool: string, target: string) =>
+  Object.entries(permission)
+    .flatMap(([name, rules]) => (typeof rules === "string" ? [[name, "*", rules]] : Object.entries(rules).map(([pattern, effect]) => [name, pattern, effect])))
+    .filter(([name, pattern]) => matches(name, tool) && matches(pattern, target))
+    .at(-1)?.[2];
+
+/** What is wrong with the front matter of an agent file, apart from its single rules. */
+function limitProblems(source: string): string[] {
+  const text = source.match(/^---\n([\s\S]*?)\n---\n/)?.[1];
+  if (text === undefined) return ["no front matter"];
+  const { tools, permission } = (Bun.YAML.parse(text) ?? {}) as { tools?: unknown; permission?: Rules };
+  if (!permission || Object.keys(permission).length === 0) return ["no permission block"];
+  return [
+    ...(tools === undefined ? [] : ["a tools map"]),
+    // Their place matters: a rule that denies every tool takes back what stands above it.
+    ...(Object.entries(permission)[0].join() === "*,deny" ? [] : ["the first rule does not deny every tool"]),
+    ...(Object.entries(permission)[1]?.join() === "**,deny" ? [] : ["the second rule does not deny every tool"]),
+  ];
+}
+
+const permissionOf = async (name: string) => (Bun.YAML.parse(frontmatter(await readAgent(name))) as { permission: Rules }).permission;
+
 describe("permission blocks", () => {
-  // `tools` is an open namespace and cannot deny what it does not enumerate;
-  // `permission` is a closed vocabulary, so it is what actually bounds the
-  // layer. Both are declared and must stay in agreement.
-  it("denies bash, webfetch and external directories on the non-executing agents", async () => {
-    for (const name of ["stride-opencode-lite-create-decomposer", "stride-opencode-lite-task-explorer"]) {
-      const fm = frontmatter(await readAgent(name));
-
-      expect(fm).toContain("permission:");
-      expect(fm).toMatch(/^\s+bash: deny$/m);
-      expect(fm).toMatch(/^\s+webfetch: deny$/m);
-      expect(fm).toMatch(/^\s+external_directory: deny$/m);
-    }
+  it("every agent file in stride-opencode-lite/agents has a permission block whose first entry denies every tool and has no tools map", async () => {
+    const files = (await readdir(agentsDir)).filter((file) => file.endsWith(".md"));
+    expect(files.sort()).toEqual(AGENTS.map((name) => `${name}.md`).sort());
+    for (const name of AGENTS) expect([name, limitProblems(await readAgent(name))]).toEqual([name, []]);
   });
 
-  it("denies edit on stride-opencode-lite-create-decomposer, which has no output to write", async () => {
-    const fm = frontmatter(await readAgent("stride-opencode-lite-create-decomposer"));
-
-    expect(fm).toMatch(/^\s+edit: deny$/m);
-  });
-
-  it("lets the explorer and the reviewer edit markdown files, but neither goal.md nor anything whose name or folder starts with a dot", async () => {
-    // OpenCode takes the last pattern that matches; `*` also matches a slash.
-    const matches = (pattern: string, path: string) =>
-      new RegExp(`^${pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".")}$`, "s").test(path);
-    for (const name of ["stride-opencode-lite-task-explorer", "stride-opencode-lite-task-reviewer"]) {
-      const { permission } = Bun.YAML.parse(frontmatter(await readAgent(name))) as { permission: { edit: Record<string, string> } };
-      const rule = (path: string) => Object.entries(permission.edit).filter(([pattern]) => matches(pattern, path)).at(-1)?.[1];
-      for (const path of ["task1.md", "docs/implementation/PENDING/a_goal/task12.md", "docs/v1.2/task1.md", "docs/implementation/PENDING/tasks/add-a-savings-goal.md", "docs/2026-12-28-add_login.md"]) expect([path, rule(path)]).toEqual([path, "allow"]);
-      // The odd ones are the same file on a Mac: a long s, and the ligature of s and t.
-      for (const hooks of [".stride_lite.md", ".STRIDE_LITE.md", ".\u017ftride_lite.md", ".\ufb06ride_lite.md"]) {
-        for (const path of [hooks, `sub/${hooks}`]) expect([path, rule(path)]).toEqual([path, "deny"]);
+  it("each agent's permission block allows exactly the tools its own text says it uses", async () => {
+    for (const name of AGENTS) {
+      const permission = await permissionOf(name);
+      const allowed = Object.entries(permission).filter(([, rules]) => (typeof rules === "string" ? rules === "allow" : Object.values(rules).includes("allow")));
+      expect([name, allowed.map(([tool]) => tool).sort()]).toEqual([name, ALLOWED[name]]);
+      for (const tool of ["bash", "shell", "webfetch", "websearch", "task", "subagent", "skill", "external_directory", "a_later_tool"]) {
+        expect([name, tool, answer(permission, tool, "x")]).toEqual([name, tool, "deny"]);
       }
-      for (const path of ["goal.md", "a/goal.md", ".opencode/agents/theirs.md", "sub/.OpenCode/commands/init.md", ".claude/skills/a/SKILL.md", ".github/x.md", "../outside.md", "package.json", ".git/hooks/pre-commit", ".stride-opencode-lite/.orchestrator_active", "task1.MD", ""]) expect([path, rule(path)]).toEqual([path, "deny"]);
+    }
+    const said = {
+      "stride-opencode-lite-create-decomposer": "you have no access to the surrounding codebase",
+      "stride-opencode-lite-task-explorer": "your tool list is `read, grep, glob, edit, write`",
+      "stride-opencode-lite-task-reviewer": "you have read, grep, glob, edit, write and your two git commands",
+    };
+    for (const name of AGENTS) expect([name, bodyOnly(await readAgent(name)).includes(said[name])]).toEqual([name, true]);
+  });
+
+  it("a project whose own settings change the first entry turns on no tool that the agent does not have", async () => {
+    for (const name of AGENTS) {
+      for (const effect of ["allow", "ask"]) {
+        // OpenCode puts a project's value in the place of the agent's own.
+        const permission = { ...(await permissionOf(name)), "*": effect };
+        for (const tool of ["bash", "shell", "webfetch", "websearch", "task", "subagent", "skill", "external_directory", "a_later_tool"]) {
+          expect([name, effect, tool, answer(permission, tool, "x")]).toEqual([name, effect, tool, "deny"]);
+        }
+      }
     }
   });
 
-  it("bounds stride-opencode-lite-task-reviewer's bash to a default-deny pattern map", async () => {
-    const fm = frontmatter(await readAgent("stride-opencode-lite-task-reviewer"));
+  it("the decomposer's block allows nothing", async () => {
+    const permission = await permissionOf("stride-opencode-lite-create-decomposer");
+    expect(permission).toEqual({ "*": "deny", "**": "deny" });
+  });
 
-    // A catch-all deny is what makes an unlisted command the host's refusal
-    // rather than the model's judgement call.
-    const { permission } = Bun.YAML.parse(fm) as { permission: { bash: Record<string, string> } };
-    expect(permission.bash["*"]).toBe("deny");
-    expect(permission.bash["git diff --no-ext-diff --no-textconv*"]).toBe("allow");
-    expect(fm).toContain("webfetch: deny");
+  it("the read rules end with the entries that refuse .env, .env.local, config/.env.production and .stride_auth.md", async () => {
+    for (const name of FILE_AGENTS) {
+      const permission = await permissionOf(name);
+      const rules = Object.entries(permission.read as Record<string, string>);
+      const lastAllow = rules.findLastIndex(([, effect]) => effect === "allow");
+      expect(rules[lastAllow][0]).toBe("*.env.example");
+      expect(rules.slice(lastAllow + 1).map(([pattern]) => pattern)).toContain("*.stride_auth.md");
+      for (const path of [".env", ".env.local", "config/.env.production", ".ENV", "a/b/.Env.local", ".envrc", "deploy/prod.env", ".stride_auth.md", "sub/.stride_auth.md", ".STRIDE_AUTH.md", "sub/.Stride_Auth.md", ".\u017ftride_auth.md", ".\ufb06ride_auth.md"]) {
+        expect([name, path, answer(permission, "read", path)]).toEqual([name, path, "deny"]);
+      }
+    }
+  });
+
+  it("the read rules still allow .env.example, README.md and a source file whose name contains env", async () => {
+    for (const name of FILE_AGENTS) {
+      const permission = await permissionOf(name);
+      for (const path of [".env.example", "config/.env.example", "README.md", "src/environment.ts", "src/env.ts", "lib/my_env/x.ex", ".stride-opencode-lite/review.diff", "docs/a/goal.md", "CODE-REVIEW.md"]) {
+        expect([name, path, answer(permission, "read", path)]).toEqual([name, path, "allow"]);
+      }
+    }
+  });
+
+  it("the edit rules end with the entries that refuse .stride_lite.md and goal.md", async () => {
+    for (const name of FILE_AGENTS) {
+      const permission = await permissionOf(name);
+      const rules = Object.entries(permission.edit as Record<string, string>);
+      expect(rules.slice(0, 2)).toEqual([["*", "deny"], ["*.md", "allow"]]);
+      expect(rules.slice(2).every(([, effect]) => effect === "deny")).toBe(true);
+      // The odd ones are the same file on a Mac: a long s, and the ligature of s and t.
+      for (const path of [".stride_lite.md", ".STRIDE_LITE.md", ".\u017ftride_lite.md", ".\ufb06ride_lite.md", "goal.md", "GOAL.md", "Goal.md", "goaL.md"].flatMap((file) => [file, `sub/a goal/${file}`])) {
+        expect([name, path, answer(permission, "edit", path)]).toEqual([name, path, "deny"]);
+      }
+    }
+  });
+
+  it("lets the explorer and the reviewer edit a task file in any folder without a leading dot, and no file that is not markdown", async () => {
+    for (const name of FILE_AGENTS) {
+      const permission = await permissionOf(name);
+      for (const path of ["task1.md", "docs/implementation/PENDING/a_goal/task12.md", "work/v1.2/task1.md", "docs/implementation/PENDING/tasks/add-a-savings-goal.md", "docs/2026-12-28-add_login.md"]) {
+        expect([name, path, answer(permission, "edit", path)]).toEqual([name, path, "allow"]);
+      }
+      for (const path of [".opencode/agents/theirs.md", "sub/.OpenCode/commands/init.md", ".claude/skills/a/SKILL.md", ".github/x.md", "../outside.md", "package.json", "src/a.ts", ".git/hooks/pre-commit", ".stride-opencode-lite/.orchestrator_active", ".stride-opencode-lite/review.diff", "task1.MD", ""]) {
+        expect([name, path, answer(permission, "edit", path)]).toEqual([name, path, "deny"]);
+      }
+    }
+  });
+
+  it("the check fails on a copy of an agent that has a tools map, one that lacks the deny-all entry, and one whose deny-all entry comes last", async () => {
+    const source = await readAgent("stride-opencode-lite-task-explorer");
+    const both = '  "*": deny\n  "**": deny\n';
+    expect(source.split(both)).toHaveLength(2);
+    expect(limitProblems(source.replace("\npermission:\n", "\ntools:\n  read: true\npermission:\n"))).toEqual(["a tools map"]);
+    expect(limitProblems(source.replace(both, ""))).toEqual(["the first rule does not deny every tool", "the second rule does not deny every tool"]);
+    expect(limitProblems(source.replace('  "*": deny\n', ""))).toEqual(["the first rule does not deny every tool", "the second rule does not deny every tool"]);
+    expect(limitProblems(source.replace('  "**": deny\n', ""))).toEqual(["the second rule does not deny every tool"]);
+    expect(limitProblems(source.replace(both, "").replace("\n---\n", `\n${both}---\n`))).toEqual(["the first rule does not deny every tool", "the second rule does not deny every tool"]);
+  });
+
+  it("the check fails on an agent file with no front matter and on one with an empty permission block", () => {
+    expect(limitProblems("You are an agent.\n")).toEqual(["no front matter"]);
+    expect(limitProblems("---\nmode: subagent\n---\nYou are an agent.\n")).toEqual(["no permission block"]);
+    expect(limitProblems("---\npermission:\n---\nYou are an agent.\n")).toEqual(["no permission block"]);
+    expect(limitProblems("---\npermission: {}\n---\nYou are an agent.\n")).toEqual(["no permission block"]);
   });
 });
 

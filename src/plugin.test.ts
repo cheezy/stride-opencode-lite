@@ -2,6 +2,7 @@ import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { type AgentDraft, DECOMPOSER, EXPLORER, REVIEWER, REVIEWER_COMMANDS } from "./agent-limits";
 import { MARKER_DIR, MARKER_FILE } from "./gate";
 import { HOOKS_ACTIVE_ENV, hooksActiveValue } from "./hooks-active";
 import { BEFORE_TASK_SKILL, COMPLETION_HEADING, CONFIG_FILENAME } from "./index";
@@ -28,7 +29,8 @@ const ran = (dir: string) => (existsSync(join(dir, "ran.txt")) ? readFileSync(jo
 
 /** One tool call as a version hands it to its part, and the plugin's end in that version. */
 interface Loaded {
-  before(tool: string, args: unknown): Promise<void>;
+  /** `agent` is the one that calls; its session has its name. */
+  before(tool: string, args: unknown, agent?: string): Promise<void>;
   after(tool: string, args: unknown): Promise<void>;
   env(): Promise<Record<string, string>>;
   unload(): Promise<void>;
@@ -36,9 +38,12 @@ interface Loaded {
 
 async function loadV1(directory: string): Promise<Loaded> {
   const hooks = (await entry.default.server({ directory } as never)) as any;
-  const facts = (tool: string) => ({ tool, sessionID: "s", callID: "c" });
+  const facts = (tool: string, sessionID = "s") => ({ tool, sessionID, callID: "c" });
   return {
-    before: (tool, args) => hooks["tool.execute.before"](facts(tool), { args }),
+    async before(tool, args, agent = "build") {
+      await hooks["chat.message"]({ sessionID: agent }, { message: { agent }, parts: [] });
+      await hooks["tool.execute.before"](facts(tool, agent), { args });
+    },
     after: (tool, args) => hooks["tool.execute.after"]({ ...facts(tool), args }, { title: "", output: "", metadata: {} }),
     async env() {
       const output = { env: {} };
@@ -50,10 +55,10 @@ async function loadV1(directory: string): Promise<Loaded> {
 }
 
 /** A stand-in for OpenCode 2 that keeps the hooks it is given. */
-function hostV2(directory: string) {
+function hostV2(directory: string, transform = async (_change: (draft: AgentDraft) => void) => {}) {
   const hooks: Record<string, (event: any) => unknown> = {};
   const hook = async (name: string, run: (event: any) => unknown) => void (hooks[name] = run);
-  return { hooks, ctx: { location: { directory }, tool: { hook }, shell: { hook } } as unknown as V2Context };
+  return { hooks, ctx: { location: { directory }, tool: { hook }, agent: { transform }, session: { hook }, shell: { hook } } as unknown as V2Context };
 }
 
 async function loadV2(directory: string): Promise<Loaded> {
@@ -61,7 +66,7 @@ async function loadV2(directory: string): Promise<Loaded> {
   const unload = await entry.default.setup(ctx);
   const facts = (tool: string, input: unknown) => ({ tool, input, sessionID: "s", id: "c" });
   return {
-    before: async (tool, args) => void (await hooks["execute.before"](facts(tool, args))),
+    before: async (tool, args, agent = "build") => void (await hooks["execute.before"]({ ...facts(tool, args), agent })),
     after: async (tool, args) => void (await hooks["execute.after"]({ ...facts(tool, args), status: "completed" })),
     async env() {
       const event = { env: {} };
@@ -154,6 +159,19 @@ describe("both parts", () => {
         for (const args of [undefined, null, {}, { patchText: 7 }]) await plugin.before(tool, args);
       }
       await plugin.before("write", { content: patch(`*** Move to: ${CONFIG_FILENAME}`) });
+    }
+  });
+
+  test("the reviewer runs its two commands and no other, the explorer none, and another agent any, in both", async () => {
+    for (const version of VERSIONS) {
+      const plugin = await PARTS[version](project(`shell-${version}`, { marker: null }));
+      const shell = { V1: "bash", V2: "shell" }[version];
+      for (const command of REVIEWER_COMMANDS) await plugin.before(shell, { command }, REVIEWER);
+      for (const command of ["ls", `export A=b; ${REVIEWER_COMMANDS[1]}`]) await expect(plugin.before(shell, { command }, REVIEWER)).rejects.toThrow("the reviewer may run only");
+      await expect(plugin.before(shell, { command: REVIEWER_COMMANDS[1] }, EXPLORER)).rejects.toThrow("may run no command");
+      await expect(plugin.before("apply_patch", { patchText: "*** Move to: package.json" }, EXPLORER)).rejects.toThrow("may not move a file");
+      await plugin.before(shell, { command: "ls" });
+      await plugin.before("apply_patch", { patchText: "*** Move to: package.json" });
     }
   });
 
@@ -263,7 +281,74 @@ describe("the check command's variable", () => {
   });
 });
 
+describe("the OpenCode 1 part", () => {
+  test("adds the reviewer's commands to the settings, and a session that goes on with another agent has that agent's limits", async () => {
+    const dir = project("sessions", { marker: null });
+    const hooks = (await entry.default.server({ directory: dir } as never)) as any;
+    const settings = { agent: { [REVIEWER]: { permission: { "*": "deny" } as Record<string, unknown> } } };
+    await hooks.config(settings);
+    expect(Object.keys(settings.agent[REVIEWER].permission.bash as object)).toEqual(["*", ...REVIEWER_COMMANDS]);
+
+    const message = (sessionID: string, agent: string) => hooks["chat.message"]({ sessionID }, { message: { agent }, parts: [] });
+    const run = (sessionID: string) => hooks["tool.execute.before"]({ tool: "bash", sessionID, callID: "c" }, { args: { command: "ls" } });
+    await message("one", REVIEWER);
+    await message("two", "build");
+    await expect(run("one")).rejects.toThrow("the reviewer may run only");
+    await run("two");
+    await run("never seen");
+    await message("one", "build");
+    await run("one");
+  });
+});
+
 describe("the OpenCode 2 part", () => {
+  test("adds the reviewer's commands once, at the first tool call and before it goes on", async () => {
+    const rules = [{ action: "*", resource: "*", effect: "deny" }];
+    const draft: AgentDraft = { list: () => [{ id: REVIEWER, permissions: rules }], update: (_id, change) => change({ permissions: rules }) };
+    let changes = 0;
+    const { hooks, ctx } = hostV2(project("adds", { marker: null }), async (change) => {
+      await Bun.sleep(5);
+      changes++;
+      change(draft);
+    });
+    await setup(ctx);
+    expect(changes).toBe(0);
+    const call = () => hooks["execute.before"]({ tool: "read", agent: "build", input: {} });
+    await Promise.all([call(), call()].map(async (made) => {
+      await made;
+      expect(rules).toHaveLength(4);
+    }));
+    await call();
+    expect(changes).toBe(1);
+  });
+
+  test("takes the tools that are not an agent's own out of what it is offered, and leaves any other agent's", async () => {
+    const { hooks, ctx } = hostV2(project("offers", { marker: null }));
+    await setup(ctx);
+    const offered = (agent: string | undefined) => {
+      const tools: Record<string, unknown> = { read: {}, edit: {}, shell: {}, opencode_worktree_remove: {}, a_later_tool: {} };
+      hooks["context"]({ agent, tools });
+      return Object.keys(tools);
+    };
+    expect(offered(DECOMPOSER)).toEqual([]);
+    expect(offered(EXPLORER)).toEqual(["read", "edit"]);
+    expect(offered(REVIEWER)).toEqual(["read", "edit", "shell"]);
+    for (const agent of ["build", "", undefined]) expect(offered(agent)).toHaveLength(5);
+    // Nothing to take away, and nothing that can be read as tools.
+    for (const tools of [{}, undefined, null, "read", ["read"]]) hooks["context"]({ agent: EXPLORER, tools });
+  });
+
+  test("a host that refuses the reviewer's commands stops no call, and the plugin says so once", async () => {
+    const dir = project("no-agents");
+    const { hooks, ctx } = hostV2(dir, async () => { throw new Error("not here"); });
+    await setup(ctx);
+    const said = await errorsOf(async () => {
+      for (let i = 0; i < 2; i++) await hooks["execute.before"]({ tool: "skill", agent: "build", input: { name: BEFORE_TASK_SKILL } });
+    });
+    expect(said.split("the reviewer has no shell, because the plugin could not add its commands: Error: not here")).toHaveLength(2);
+    expect(ran(dir)).toEqual(["before_task", "before_task"]);
+  });
+
   test("setup called with a host that lacks a hook the plugin needs throws nothing and says so once on the error stream", async () => {
     const lacks: Record<string, (ctx: any) => void> = {
       "no location": (ctx) => delete ctx.location,

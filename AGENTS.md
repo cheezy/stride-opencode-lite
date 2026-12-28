@@ -274,7 +274,7 @@ requirements directory and `docs/implementation/PENDING` for the output base.
 |---|---|---|---|---|---|
 | `agents/stride-opencode-lite-create-decomposer.md` | `@stride-opencode-lite-create-decomposer` | subagent | 0.3 | *none* | Turns a prompt plus requirements text into a structured decomposition, inline only |
 | `agents/stride-opencode-lite-task-explorer.md` | `@stride-opencode-lite-task-explorer` | subagent | 0.2 | read, grep, glob, edit, write | Enriches a task file with codebase context, writing an `## Exploration Report` into it |
-| `agents/stride-opencode-lite-task-reviewer.md` | `@stride-opencode-lite-task-reviewer` | subagent | 0.2 | read, grep, glob, bash, edit, write | Reviews a diff against a task file, writing a `## Review Report` into it |
+| `agents/stride-opencode-lite-task-reviewer.md` | `@stride-opencode-lite-task-reviewer` | subagent | 0.2 | read, grep, glob, edit, write, and two git commands from the plugin | Reviews a task's changes against a task file, writing a `## Review Report` into it |
 
 ### Names
 
@@ -299,61 +299,68 @@ name buys no wiring by itself.
 
 ### The tool grants
 
-The grants are the security boundary of this layer, and each is asserted by a
-test rather than left to review:
+The grants are the security boundary of this layer. `test/agents.test.ts` checks the
+rules, and the host test tries the limits in both OpenCode versions.
 
-- **`stride-opencode-lite-create-decomposer` gets nothing** — an explicit all-`false` map for all six
-  keys, not an omitted `tools:` key. stride-lite asserts this agent's lack of
-  access in prose only; declaring it here makes it enforceable. The explicit form
-  is also the safe branch under an open question: if an omitted key means
-  "inherit the default set", omission would silently hand the agent everything
-  with no visible symptom, whereas all-`false` is correct either way.
-- **`stride-opencode-lite-task-explorer` has no `bash`.** It cannot execute anything *directly* — and
-  that qualifier is load-bearing. **Write access is itself an escalation
-  primitive, and this repository ships the sink.** `routeAfter` in `src/index.ts`
-  fires on any `edit`/`write` whose basename is `goal.md` and whose arguments
-  carry `## Completion Summary`, then reads `.stride_lite.md` from disk and
-  executes the commands in the matched section. An agent that may write any file
-  but has no bash could therefore write `.stride_lite.md` with arbitrary shell,
-  then write any `goal.md` containing that heading, and the plugin would run it —
-  no bash grant and no human step. The generic sinks would be open too: git hooks,
-  `package.json` scripts, and an `opencode.json` granting a future session bash.
+**Each agent file has one `permission` block that starts with `"*": deny`, and no
+`tools` map.** The last rule that matches wins, so what an agent may use stands below
+that entry. Tried beside the block, a `tools` map left an agent with no tools at all,
+and a map names only the tools it knows. `"**": deny` stands beside the first entry
+for a project whose own settings change the first one.
 
-  What limits the shipped agents: the explorer's and the reviewer's
-  `permission.edit` allows only `*.md`, and denies `goal.md` and every path with a
-  name that starts with a dot. That is one rule for `.stride_lite.md`, in each
-  spelling a Mac takes for the same file (`.STRIDE_LITE.md`, a long s, the ligature
-  of s and t), and for `.opencode/`, whose agent and command files can grant or run
-  a shell. The host test has both agents try these writes in both versions.
-  OpenCode 1.19.6 asks that permission only about a patch's old file name, so the
-  plugin's before handler stops a patch that moves a file onto `.stride_lite.md`;
-  unit tests cover that, not the host test.
+- **`stride-opencode-lite-create-decomposer` gets nothing.** It works from its input.
+- **`stride-opencode-lite-task-explorer` has no shell.** Write access is itself a way
+  to one, and this repository ships it. `routeAfter` in `src/index.ts` runs the
+  commands in `.stride_lite.md` when an `edit` or `write` puts `## Completion Summary`
+  into a `goal.md`. An agent that may write any file could write both. There are also
+  git hooks, `package.json` scripts and an `opencode.json` that grants a shell.
 
-  **Still open:** in OpenCode 1 a patch may move a markdown file onto any other
-  name, such as `package.json`, `opencode.json` or a git hook, and so lead to a
-  shell. In both versions the limit to the one supplied `task_file_path` is prose,
-  so either agent may edit another markdown file, such as this one. An agent that
-  is not this plugin's has the limits its own definition gives it. The README's
-  security model says so.
-- **`stride-opencode-lite-task-reviewer`'s `bash` is the only DIRECT execution path in the agent
-  layer.** It is bounded twice over. In the body, by an explicit prohibition list
-  with a closed allow list — "read-only git" is not a safe class, because
-  `git -c core.pager=…`, `git bisect run`, `git fetch ext::…`,
-  `git submodule update` and `git grep -O…` all execute arbitrary programs under a
-  `git` name, and a plain `git diff` honours `diff.external` and `textconv`, which
-  is why the allowed diff invocations carry `--no-ext-diff --no-textconv`. And in
-  the frontmatter, by `permission.bash` as a default-`deny` pattern map that allows
-  only those five invocations — so an unlisted command is refused by the host
-  rather than by the model's own classification.
+  So the explorer's and the reviewer's `permission.edit` allows only `*.md`, and
+  denies `goal.md` and every path with a name that starts with a dot. That is one rule
+  for `.stride_lite.md`, in each spelling a Mac takes for the same file
+  (`.STRIDE_LITE.md`, a long s, the ligature of s and t), and for `.opencode/`, whose
+  agent and command files can grant or run a shell. OpenCode 1.19.6 asks that
+  permission only about a patch's old file name, so the plugin stops every patch of
+  these two agents that moves a file, and any agent's that moves one onto
+  `.stride_lite.md`. Unit tests cover that, not the host test.
 
-- **`permission` blocks back every `tools` map.** A six-key `tools` enumeration
-  cannot deny a namespace that is open and runtime-extensible: the SDK types it as
-  `{ [key: string]: boolean }` over "all available tool IDs, including
-  dynamically registered tools", so `patch`, `webfetch` and any MCP-registered
-  tool are simply unnamed by it. `permission` is a closed vocabulary — `edit`,
-  `bash`, `webfetch`, `doom_loop`, `external_directory` — so it cannot be defeated
-  by a new tool appearing. Both layers are declared; where they overlap they
-  agree.
+  Both versions also ask that permission about the name of a link and then write the
+  file it leads to, so `checkAgentCall` refuses these two agents a write to a link or
+  through a linked folder. It also refuses a path with `..` in it, which can go up from
+  where a link leads, and one that starts with `~`, which OpenCode 2 replaces by the home
+  folder, or with a name and a colon, which OpenCode 2 can read as the name of a
+  machine. The host test covers links and `..`, and unit tests cover the other two.
+  One way stays open, and the README names it: with `experimental.machines` on, a session
+  of OpenCode 2 can move to another folder, and neither this check nor the edit rules then
+  start from the project's folder (tried in 2.6.7).
+- **`stride-opencode-lite-task-reviewer` has two git commands, and they come from the
+  plugin.** Its file grants no shell, because an exact command in a permission is not
+  exact in OpenCode: both versions also run it with something before it that can have
+  git start a program, and OpenCode 1.19.6 lets a redirect write a file.
+  `src/agent-limits.ts` adds the two commands to the agent when the plugin is loaded,
+  and its `checkAgentCall` compares every shell call of the agent with them letter by
+  letter. Their `-c core.fsmonitor=false` is there because git otherwise starts the
+  program that a repository's settings name under that key. With `--no-optional-locks`,
+  and for `diff` also `-c diff.autoRefreshIndex=false`, git does not write its index,
+  which would start a `post-index-change` hook. `--no-optional-locks` holds in a
+  submodule too, where the other option does not. `--submodule=short` is there because
+  a repository can ask for the changes inside a submodule, and git then starts a
+  second `diff` without `--no-ext-diff` and `--no-textconv`. A call that names a folder
+  is refused too, since a git repository there could have settings of its own.
+  OpenCode 2 lists the agents only after the plugins are set up, so `src/v2.ts` adds
+  the commands at the first tool call.
+
+  Do not add a wildcard or a third command to show the reviewer more: "read-only git"
+  is not a safe class. The workflow's Step 6 writes the changes to
+  `.stride-opencode-lite/review.diff` and names the file instead.
+
+**Still open:** the limit to the one supplied `task_file_path` is prose, so both agents
+may edit another markdown file, such as this one. OpenCode 2 offers both its tool
+`opencode_worktree_remove`, whatever their rules say; with the plugin, `keepOwnTools`
+takes it out of each request to the model, and `checkAgentCall` refuses every tool
+that is not on the agent's own list there. An agent that is not
+this plugin's has the limits its own definition gives it. The README's security model
+says what else gets past the limits.
 
 **A reading worth being able to overturn.** The task specified "task-explorer
 declares read, grep and glob; task-reviewer declares those plus bash", while also
@@ -533,11 +540,10 @@ command. Both stages have negative controls, in-script and in the wrapper.
   contract, and never records those hooks as having run.
 - **Two Bash-scope hardenings in the workflow skill**, both making it agree with a
   control this repo already ships: its entries are stated as exact invocations
-  rather than prefixes (so `git -c`, `-C`, `--exec-path` and `--config-env` are
-  covered by no entry), and its diff capture carries `--no-ext-diff
-  --no-textconv`, matching the ported reviewer agent's own permission map. That
-  list is prose guidance, not a gate — a skill's frontmatter has no permission
-  block, so a real bash guard belongs in `src/index.ts`.
+  rather than prefixes (so no entry covers another `git -c`, or `-C`, `--exec-path`
+  and `--config-env`), and its diff capture carries `--no-ext-diff
+  --no-textconv` and the options before `diff` that the reviewer's own command has.
+  That list is prose guidance, not a gate: a skill's frontmatter has no permission block.
 - `## email` in the scaffolded config is inert data `src/parser.ts` correctly
   never reads.
 
@@ -590,8 +596,8 @@ path, including the review-cap stop and each hard-error stop.
 `.stride_lite.md` sections firing during ordinary work that merely touches a
 trigger. Writing the marker is a one-line shell command, so it is trivially
 forged — treat it as a mode switch and never as an access control. The security
-boundaries in this plugin are the agents' `tools` maps and `permission` blocks,
-not this.
+boundaries in this plugin are the agents' `permission` blocks and
+`src/agent-limits.ts`, not this.
 
 **It fails open, deliberately, and differs from the full plugin here.** With no
 marker, a stale one (older than four hours) or an unreadable one, no section runs

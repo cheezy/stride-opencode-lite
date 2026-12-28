@@ -206,9 +206,9 @@ Agents are dispatched by `@mention`, not by tool call:
 
 | Agent | Role | Tool grants |
 |---|---|---|
-| `@stride-opencode-lite-create-decomposer` | Turns a prompt plus requirements into the goal/task structure | No file or shell access at all — it reasons over what it is given |
-| `@stride-opencode-lite-task-explorer` | Reads the codebase before a task is implemented | read, grep, glob, edit, write; **no bash** |
-| `@stride-opencode-lite-task-reviewer` | Reviews a finished task against its own acceptance criteria | All six, with bash restricted to five read-only git invocations |
+| `@stride-opencode-lite-create-decomposer` | Turns a prompt plus requirements into the goal/task structure | None: it works only from what it is given |
+| `@stride-opencode-lite-task-explorer` | Reads the codebase before a task is implemented | read, grep, glob; edit and write for markdown files only; **no shell** |
+| `@stride-opencode-lite-task-reviewer` | Reviews a finished task against its own acceptance criteria | The same, and with the plugin loaded two git commands: `git --no-optional-locks -c core.fsmonitor=false -c diff.autoRefreshIndex=false diff --no-ext-diff --no-textconv --submodule=short HEAD` and `git --no-optional-locks -c core.fsmonitor=false status --short` |
 
 **Mentioning an agent fires no hook.** `@mention` dispatch emits no
 `tool.execute.*` event, which is why the two blocking hook triggers below are
@@ -323,15 +323,74 @@ repository you did not write.
 may edit markdown files only, and neither a `goal.md` nor anything whose name or
 folder starts with a dot. That covers `.stride_lite.md` and the folders OpenCode
 reads its own agents and commands from. So give `--output-dir` a folder without a
-leading dot. Two gaps remain. Both agents can still change your other markdown
-files, such as an `AGENTS.md`, which later sessions read as instructions. And
-OpenCode 1.19.6 does not check the new name of a file that a patch moves. This
-plugin checks it for `.stride_lite.md` only, so in OpenCode 1 a patch can still
-replace a `package.json`, an `opencode.json` or a git hook, and so lead to
-commands being run.
+leading dot. The plugin adds more limits, since OpenCode checks only the name
+that an agent gives: they cannot move a file with a patch, nor write through a link
+in the project, to a path with `..` in it or to one that starts with `~` or with a
+name and a colon, such as `local:`. Without
+the plugin these ways are open. Even with it, both
+can still change your other markdown files, such as an `AGENTS.md`, which later
+sessions read as instructions.
 
 An agent of your own that may edit files but not run a shell can reach one
 through `.stride_lite.md` or `.opencode/`. Deny it both, if you count on that limit.
+
+**Each agent has only the tools in its row above.** Every other tool is refused,
+also one that a later OpenCode adds. Without the plugin, OpenCode 2 still gives the
+explorer and the reviewer its tool that removes a worktree. The plugin takes it away,
+and refuses any call of these three agents to a tool that is not theirs.
+`read`, `grep` and `glob` stay in the project's git repository, or in the project
+folder when it is in none, but for the ways listed below.
+
+**The reviewer's two git commands come from the plugin, not from the agent's
+file.** OpenCode's own rules let more through than the command they name, so the
+plugin compares each call with the two commands, letter by letter. They show the
+uncommitted changes and the names of changed files. The workflow also writes all of
+a task's changes, committed or not, to `.stride-opencode-lite/review.diff`. Git
+ignores that file, and the workflow removes it after the review. If you write one
+yourself for the reviewer, use the block in Step 6 of the workflow skill, and remove
+the file when the reviewer is done. While the plugin is not loaded, the reviewer has
+no shell at all and works from that file.
+
+**`read` refuses secret files:** names with `.env` in them, such as `.env.local`
+and `.envrc`, and `.stride_auth.md`, in any folder. Other ways to write these names
+that a Mac's disk takes for the same, such as `.ENV`, are refused too.
+`.env.example` stays readable. The rules for those spellings also refuse a few
+harmless names of the same shape, such as `.pylint_conf.py`.
+
+**The limits do not hide a secret file from search.** OpenCode checks the text an
+agent searches for, not the file it finds it in, so `grep` can still return a line
+from `.env` or `.stride_auth.md`. A search of the whole project skips the files in
+your `.gitignore`, but one that names the file does not. A changed `.env` that git
+tracks shows in the reviewer's diff and in `review.diff` as well.
+
+Other ways past the limits:
+
+- A secret in a file with another name, such as `credentials.json` or `.npmrc`:
+  `read` opens it.
+- A link in the project: `read` follows it, to a secret file or out of the project.
+- In OpenCode 1, your answer "always" when OpenCode asks to read `.env` or to leave
+  the project. It then holds for the agents too, in every session until OpenCode
+  ends.
+- In OpenCode 1, the folder where it saves long tool output, when you set
+  `XDG_DATA_HOME`. In its normal place, `~/.local/share/opencode`, `read` cannot
+  open it.
+- Programs that the repository's `.git/config` names: the reviewer's commands and the
+  workflow's own start a `clean` or `process` filter, and in a partial clone that
+  lacks a file, the program that fetches it. The filters of a submodule's own settings
+  count too. A clone does not bring these settings along, but a copied folder does.
+- OpenCode 2's option `experimental.machines`, which is off unless you turn it on. With
+  it a session can move to another folder, and the agents it starts work from there,
+  which the plugin is not told. After such a move the explorer and the reviewer can
+  write through a link, and from inside a folder such as `.opencode` they can write
+  markdown files there. Leave the option off while you use this workflow.
+- The project's own `opencode.json` and `.opencode` folder, which can change an
+  agent's rules. The plugin still holds each of the three agents to its own tools,
+  and the reviewer to its two commands. That folder can also hold plugins, which run code. Look into it
+  before you open a project you do not trust.
+
+What this means for you: a line an agent finds goes to your model provider, and
+could end up in the task file. The agents are told never to copy a secret into it,
+but nothing checks that. Keep real secrets out of a project you do not trust.
 
 **The activation marker is not a security control.** The workflow writes
 `.stride-opencode-lite/.orchestrator_active` while it is driving a goal, and the
@@ -341,7 +400,7 @@ forged, and it is a mode switch rather than an access control. It also **fails
 open** — with no marker, a stale one, or an unreadable one, no section runs and
 the triggering tool call proceeds untouched. Nothing should ever be authorized
 on the strength of it. The real security boundaries in this plugin are the
-agents' `tools` maps and `permission` blocks.
+agents' `permission` blocks and the plugin's check of their calls.
 
 ## What this plugin does NOT do
 

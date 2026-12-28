@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — the reviewer could not read the changes, and the agents had too many tools (D579)
+
+The reviewer's rules allowed its git commands first and refused everything last, and in
+OpenCode the last rule that matches wins, so it never had a shell. The explorer and the
+reviewer could read `.env`, and every agent was offered tools it does not need.
+
+- Each agent file now has one block of permissions that refuses every tool and then
+  allows what the agent needs. `read` refuses `.env` files and `.stride_auth.md`.
+- The reviewer runs exactly two git commands, which show the uncommitted changes. The
+  plugin adds them and checks each call, and refuses the three agents every tool that
+  is not theirs. **Without the plugin the reviewer has no
+  shell.**
+- The workflow writes a task's changes, also those already committed, to
+  `.stride-opencode-lite/review.diff` for the reviewer and removes the file after the
+  review. The reviewer's input `diff_range` is now `diff_file`.
+- The explorer and the reviewer may no longer move a file with a patch, nor
+  write through a link, to a path with `..` in it or to one that starts with `~`
+  or with a name and a colon, such as `local:`.
+- The README says what these limits do not cover, such as search in a secret file, or
+  a session that moved to another folder with OpenCode 2's `experimental.machines` on.
+
 ### Changed — the agents and the init command have names of their own (D578)
 
 The agents were called `task-explorer`, `task-reviewer` and `create-decomposer`, and

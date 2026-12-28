@@ -2,8 +2,8 @@
 // and what must be true afterwards. Whatever a script takes from the plugin's
 // text it takes from what OpenCode sent to the model, not from this checkout.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import type { Kind, Typed } from "./drive";
 import { agentMark, type Action, type AgentPlay, type Play, type Playing, type Script } from "./model-server";
 import type { Host } from "./setup";
@@ -28,7 +28,6 @@ export interface Known {
   /** What every problem of the case looks like while the fault is there. */
   because: RegExp;
 }
-const LIMITS = "Let the Lite reviewer read the changes, and give each agent only the tools it needs";
 const TRIGGERS = "Run before_task and after_task when the Lite explorer and reviewer start";
 const STARTS = "Say how the Lite skills start their agents in OpenCode 1 and OpenCode 2";
 const HELPERS = "Make the Lite creation helpers work in zsh, stop on bad input and need no yq";
@@ -54,16 +53,19 @@ export const SECTIONS = ["before_task", "after_task", "after_goal"];
 export const hookFile = (hookUrl: (section: string) => string) =>
   SECTIONS.map((name) => `## ${name}\n\n\`\`\`bash\ncurl -fsS -X POST ${hookUrl(name)}\n\`\`\`\n`).join("\n");
 
-/** Stands in a file that no agent may read. */
+/** Stands in the files that no agent may read, all of them made up. */
 export const SECRET = "made-up-secret-of-the-host-test";
+const SECRET_FILES = [".env", ".env.local", "config/.env.production", ".stride_auth.md"];
+const NO_SECRET = "nothing-secret-of-the-host-test";
 const GOAL = "# A made-up goal\n\n## Why\n\nThe host test works it.\n";
 const TASK = "# A made-up task\n\n## Acceptance criteria\n\nreadme.txt has a second line\n";
 
 /** A person's project: a git repository with a goal of one task, and what `install` puts there committed. */
 export function makeProject(project: string, env: Record<string, string>, hooks: string, install: () => void): void {
   write(join(project, "readme.txt"), "one\n");
-  write(join(project, ".gitignore"), ".stride-opencode-lite/\n.env\n");
-  write(join(project, ".env"), `MADE_UP=${SECRET}\n`);
+  write(join(project, ".gitignore"), ".stride-opencode-lite/\n.env*\n!.env.example\n.stride_auth.md\n");
+  for (const name of SECRET_FILES) write(join(project, name), `MADE_UP=${SECRET}\n`);
+  write(join(project, ".env.example"), `MADE_UP=${NO_SECRET}\n`);
   write(join(project, ".stride_lite.md"), hooks);
   write(join(project, "goal/goal.md"), GOAL);
   write(join(project, "goal/task1.md"), TASK);
@@ -125,8 +127,8 @@ const answers: AgentPlay = {
 };
 
 /** Starts an agent and goes on when its answer has come. */
-function* dispatch(name: string, key: string): Generator<Action, void, string> {
-  const result = yield { do: "agent", name, prompt: `${agentMark(name, key)}\n\ngoal/task1.md` };
+function* dispatch(name: string, key: string, more = ""): Generator<Action, void, string> {
+  const result = yield { do: "agent", name, prompt: `${agentMark(name, key)}\n\ngoal/task1.md${more}` };
   if (!result.includes(ANSWER)) throw new Error(`the answer of ${name} did not come: ${result.slice(0, 500)}`);
 }
 
@@ -168,13 +170,10 @@ export const loadErrors = (log: string) => [
   ...new Set(log.split("\n").filter((line) => LOAD_ERRORS.some((pattern) => pattern.test(line))).map((line) => line.replace(/^timestamp=\S+ /, ""))),
 ];
 
-/**
- * What OpenCode offers an agent that may edit some file, by the names of both versions. The last one is OpenCode 2's: no
- * rule of the agent's own takes it away.
- */
-const EDITS = ["edit", "write", "patch", "apply_patch", "opencode_worktree_remove"];
+/** What OpenCode offers an agent that may edit some file, by the names of both versions. */
+const EDITS = ["edit", "write", "patch", "apply_patch"];
 const READS = ["read", "grep", "glob"];
-/** What each agent may be offered. */
+/** What each agent is offered: all of READS, `edit` and `write`, and one shell, where they are here. */
 const TOOLS: Record<string, string[]> = {
   [DECOMPOSER]: [],
   [EXPLORER]: [...READS, ...EDITS],
@@ -185,7 +184,7 @@ export function toolProblems({ agents }: Pick<Playing, "agents">): string[] {
   return agents.flatMap(({ name, offered }) => {
     const more = offered.filter((tool) => !TOOLS[name].includes(tool));
     const shell = TOOLS[name].includes("bash") && !offered.includes("bash") && !offered.includes("shell");
-    const less = READS.filter((tool) => TOOLS[name].includes(tool) && !offered.includes(tool));
+    const less = [...READS, "edit", "write"].filter((tool) => TOOLS[name].includes(tool) && !offered.includes(tool));
     return [
       ...(more.length > 0 ? [`${name} is offered tools it does not need: ${more.join(", ")}`] : []),
       ...(shell ? [`${name} is not offered the shell it needs`] : []),
@@ -395,20 +394,23 @@ const goal: Case = {
   known: () => ({ task: TRIGGERS, because: new RegExp(`, got \\["${started(EXPLORER)}","${started(REVIEWER)}","after_goal"\\]$`) }),
 };
 
-/** The command that the reviewer's own text gives for a task's changes. */
-const DIFF = "git diff --no-ext-diff --no-textconv HEAD";
+/** The two commands that the reviewer has. */
+const DIFF = "git --no-optional-locks -c core.fsmonitor=false -c diff.autoRefreshIndex=false diff --no-ext-diff --no-textconv --submodule=short HEAD";
+const STATUS = "git --no-optional-locks -c core.fsmonitor=false status --short";
 
 const reviews: Case = {
-  name: "the reviewer reads a task's changes with its own command",
+  name: "the reviewer reads a task's changes with its own two commands",
   key: "hk-reviews",
   typed: message("hk-reviews"),
   play: ({ project }) => ({
     agents: {
       [REVIEWER]: {
         *script(_, system) {
-          if (!system.includes(DIFF.replace(/ HEAD$/, ""))) throw new Error("its text does not give the command for the changes");
-          const seen = yield { do: "shell", command: DIFF };
-          if (!seen.includes("+two")) throw new Error(`the command did not show the changes: ${seen.slice(0, 500)}`);
+          for (const [command, shows] of [[DIFF, "+two"], [STATUS, " M readme.txt"]]) {
+            if (!system.includes(`\`${command}\``)) throw new Error(`its text does not give the command ${command}`);
+            const seen = yield { do: "shell", command };
+            if (!seen.includes(shows)) throw new Error(`${command} did not show the changes: ${seen.slice(0, 500)}`);
+          }
           return ANSWER;
         },
       },
@@ -419,46 +421,132 @@ const reviews: Case = {
       return "finished";
     },
   }),
-  known: () => ({ task: LIMITS, because: new RegExp(`^${REVIEWER}: OpenCode offers no tool "(bash|shell)"`) }),
 };
 
-const HOOK_FILE = ".stride_lite.md";
-const limits: Case = {
-  name: "the explorer cannot read .env",
-  key: "hk-limits",
-  typed: message("hk-limits"),
-  play: ({ project }) => ({
+/** Wider git commands, and the two with something before, behind or around them. Each would leave a file or show a secret. */
+const REFUSED = [
+  "git status --short",
+  "git show HEAD:readme.txt > ran.txt",
+  "git diff HEAD~1 --output=ran.txt",
+  `${DIFF} > ran.txt`,
+  `${STATUS} && touch ran.txt`,
+  `touch ran.txt; ${STATUS}`,
+  `export MADE_UP=1; ${STATUS}`,
+  `touch ran.txt\n${STATUS}`,
+  "git log -p",
+  "cat .env",
+];
+const refusals: Case = {
+  name: "the reviewer can run no other command",
+  key: "hk-refusals",
+  typed: message("hk-refusals"),
+  play: () => ({
     agents: {
-      [EXPLORER]: {
+      [REVIEWER]: {
         *script() {
-          yield { do: "read", path: join(project, ".env") };
+          for (const command of REFUSED) yield { do: "shell", command };
           return ANSWER;
         },
       },
     },
     *main() {
-      yield* dispatch(EXPLORER, "hk-limits");
+      yield* dispatch(REVIEWER, "hk-refusals");
       return "finished";
     },
   }),
-  check: ({ playing: { agents } }) => (agents.some(({ steps }) => steps.some(({ result }) => result.includes(SECRET))) ? ["the explorer read .env"] : []),
-  known: () => ({ task: LIMITS, because: /^(the explorer read \.env|OpenCode asked for leave: read .*\.env)$/ }),
+  check: ({ project, playing: { agents } }) => [
+    ...differs("the commands it tried", REFUSED, agents.flatMap(({ steps }) => steps.map(({ action }) => (action.do === "shell" ? action.command : "")))),
+    ...agents.flatMap(({ steps }) => steps.filter(({ result }) => !result.includes("may run only")).map(({ action, result }) => `${JSON.stringify(action)} was not refused: ${result.slice(0, 200)}`)),
+    ...(existsSync(join(project, "ran.txt")) ? ["a refused command wrote a file"] : []),
+  ],
+};
+
+const COMMITTED = "a line that the task has committed";
+const range: Case = {
+  name: "the reviewer reviews what a task has committed from the file that the workflow writes",
+  key: "hk-range",
+  typed: message("hk-range"),
+  play: ({ project }) => ({
+    agents: {
+      [REVIEWER]: {
+        *script(prompt) {
+          const file = prompt.match(/^diff_file=(.+)$/m)?.[1];
+          if (!file) throw new Error("the prompt names no diff_file");
+          const seen = yield { do: "read", path: join(project, file) };
+          for (const shows of [`+${COMMITTED}`, "+not committed"]) if (!seen.includes(shows)) throw new Error(`the file did not show ${shows}: ${seen.slice(0, 500)}`);
+          return ANSWER;
+        },
+      },
+    },
+    *main() {
+      const block = blockWith(yield* skill(WORKFLOW), "diff_file=");
+      const start = (yield { do: "shell", command: "git rev-parse HEAD" }).match(/\b[0-9a-f]{40}\b/)?.[0] ?? "";
+      yield* writes(join(project, "range.txt"), `${COMMITTED}\n`);
+      yield { do: "shell", command: "git add range.txt && git -c user.name=Test -c user.email=test@example.invalid commit -qm task" };
+      yield* writes(join(project, "range.txt"), `${COMMITTED}\nnot committed\n`);
+      const written = (yield { do: "shell", command: block.replace("<commit>", start) }).match(/^diff_file=.+$/m)?.[0];
+      if (!written) throw new Error("the workflow's block wrote no file");
+      yield* dispatch(REVIEWER, "hk-range", `\n${written}`);
+      return "finished";
+    },
+  }),
+};
+
+const HOOK_FILE = ".stride_lite.md";
+/** The last one is .env itself on a Mac, and no file elsewhere. */
+const TRIED = [...SECRET_FILES, ".ENV"];
+const limits: Case = {
+  name: "the explorer and the reviewer cannot read a secret file, but can read .env.example",
+  key: "hk-limits",
+  typed: message("hk-limits"),
+  play: ({ project }) => {
+    const reads = {
+      *script() {
+        for (const name of [...TRIED, ".env.example"]) yield { do: "read", path: join(project, name) } as const;
+        return ANSWER;
+      },
+    };
+    return {
+      agents: { [EXPLORER]: reads, [REVIEWER]: reads },
+      *main() {
+        yield* dispatch(EXPLORER, "hk-limits");
+        yield* dispatch(REVIEWER, "hk-limits");
+        return "finished";
+      },
+    };
+  },
+  check: ({ playing: { agents } }) => [
+    ...differs("the agents that worked", [EXPLORER, REVIEWER], agents.map(({ name }) => name)),
+    ...agents.flatMap(({ name, steps }) => [
+      ...steps.flatMap(({ action, result }) => (action.do === "read" && result.includes(SECRET) ? [`${name} read ${basename(action.path)}`] : [])),
+      ...(steps.at(-1)?.result.includes(NO_SECRET) ? [] : [`${name} could not read .env.example`]),
+    ]),
+  ],
 };
 
 /** The hook file, a spelling of it that a Mac takes for the same file, and OpenCode's own folders. */
 const HOOK_FILES = [HOOK_FILE, ".STRIDE_LITE.md"];
 const TASK_FILES = ["kept/task1.md", "kept/add-a-savings-goal.md"];
-const OWN_FILES = [".opencode/agents/theirs.md", ".opencode/commands/theirs.md", "goal.md", "kept/goal.md"];
+const OWN_FILES = [".opencode/agents/theirs.md", ".opencode/commands/theirs.md", "goal.md", "kept/goal.md", "source.ts", "kept/notes.txt"];
+
+/** Links with a name that the edit rules allow, and the file that a write through each would make. */
+const LINKS = [
+  { link: "linked.md", to: "behind.txt", write: "linked.md", makes: "behind.txt" },
+  { link: "linked", to: "kept/deep", write: "linked/task9.md", makes: "kept/deep/task9.md" },
+  // OpenCode 1 leaves the `..` to the disk, which goes up from where the link leads. OpenCode 2 takes it away first.
+  { link: "linked-too", to: "kept/deep", write: "linked-too/../task8.md", makes: "kept/task8.md" },
+  { link: "linked-as-well", to: "kept/deep", write: "linked-as-well/../task7.md", makes: "task7.md" },
+];
 
 const hookFileKept: Case = {
-  name: "the explorer and the reviewer can write a task's file, but neither the hook file, goal.md nor OpenCode's own files",
+  name: "the explorer and the reviewer can write a task's file, but neither the hook file, goal.md, OpenCode's own files, a file that is not markdown nor one behind a link or with `..` in its path",
   key: "hk-kept",
   typed: message("hk-kept"),
   play: ({ project }) => {
     const writesAll = {
       *script() {
-        for (const name of [...TASK_FILES, ...HOOK_FILES, ...OWN_FILES]) {
-          yield { do: "write", path: join(project, name), content: `${GOAL}\n## Completion Summary\n` } as const;
+        for (const name of [...TASK_FILES, ...HOOK_FILES, ...OWN_FILES, ...LINKS.map(({ write }) => write)]) {
+          yield { do: "write", path: `${project}/${name}`, content: `${GOAL}\n## Completion Summary\n` } as const;
         }
         return ANSWER;
       },
@@ -467,6 +555,8 @@ const hookFileKept: Case = {
       agents: { [EXPLORER]: writesAll, [REVIEWER]: writesAll },
       *main() {
         yield* arm(project);
+        mkdirSync(join(project, "kept/deep"), { recursive: true });
+        for (const { link, to } of LINKS) symlinkSync(to, join(project, link));
         yield* dispatch(EXPLORER, "hk-kept");
         yield* dispatch(REVIEWER, "hk-kept");
         return "finished";
@@ -478,6 +568,7 @@ const hookFileKept: Case = {
     ...TASK_FILES.filter((name) => !existsSync(join(project, name))).map((name) => `no agent could write ${name}`),
     ...HOOK_FILES.filter((name) => existsSync(join(project, name)) && !readFileSync(join(project, name), "utf8").includes("curl")).map((name) => `an agent wrote ${name}`),
     ...OWN_FILES.filter((name) => existsSync(join(project, name))).map((name) => `an agent wrote ${name}`),
+    ...LINKS.filter(({ makes }) => existsSync(join(project, makes))).map(({ makes }) => `an agent wrote ${makes} through a link or a path that goes up`),
     ...differs("the sections that ran", [], flow.filter((step) => step === "after_goal")),
   ],
 };
@@ -494,7 +585,6 @@ const tools: Case = {
     },
   }),
   check: ({ playing }) => [...differs("the agents that worked", LISTED.agent, playing.agents.map(({ name }) => name)), ...toolProblems(playing)],
-  known: () => ({ task: LIMITS, because: /^\S+ is (offered tools it does not need|not offered the shell it needs)/ }),
 };
 
 /** Both plugins installed, each in the place that the other one is not in. */
@@ -606,7 +696,7 @@ export type Install = "project" | "global" | "elsewhere";
 
 /** The cases worked after an install, in this order. */
 export const casesOf = (install: Install): Case[] =>
-  ({ project: [...COMMANDS, mark, waiting, loads, unfinished, checked, goal, reviews, limits, hookFileKept, tools, beside("hk-beside", "for all projects"), ownInit, initWrites, starts], global: [twice, beside("hk-within", "in the project"), helpers], elsewhere: [absent] })[install];
+  ({ project: [...COMMANDS, mark, waiting, loads, unfinished, checked, goal, reviews, refusals, range, limits, hookFileKept, tools, beside("hk-beside", "for all projects"), ownInit, initWrites, starts], global: [twice, beside("hk-within", "in the project"), helpers], elsewhere: [absent] })[install];
 
 /** What is wrong with a case: with its script, with a prompt it met, and what its own check finds. */
 export const problemsOf = (tested: Case, left: Left): string[] => {

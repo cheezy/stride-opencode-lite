@@ -344,7 +344,7 @@ describe("plugin handlers", () => {
     // cleanly and silently never fires.
     const hooks = await loadPlugin(await scratchDir());
 
-    expect(Object.keys(hooks).sort()).toEqual(["dispose", "shell.env", "tool.execute.after", "tool.execute.before"]);
+    expect(Object.keys(hooks).sort()).toEqual(["chat.message", "config", "dispose", "shell.env", "tool.execute.after", "tool.execute.before"]);
     expect(typeof hooks["tool.execute.before"]).toBe("function");
     expect(typeof hooks["tool.execute.after"]).toBe("function");
   });
@@ -543,7 +543,7 @@ describe("no API, cache or credential surface", () => {
 
   // Criterion 7 says "anywhere in the plugin", so every shipped module is
   // scanned, not just the entry point.
-  const pluginModules = ["plugin.ts", "index.ts", "v2.ts", "hooks-active.ts", "parser.ts", "hook-exec.ts", "gate.ts"];
+  const pluginModules = ["plugin.ts", "index.ts", "v2.ts", "agent-limits.ts", "hooks-active.ts", "parser.ts", "hook-exec.ts", "gate.ts"];
 
   for (const moduleName of pluginModules) {
     it(`${moduleName} contains none of the forbidden tokens`, async () => {
@@ -569,9 +569,10 @@ describe("no API, cache or credential surface", () => {
   it("the entry module and both parts import only the permitted modules", async () => {
     const permitted = {
       "plugin.ts": ["./index", "./v2"],
-      "index.ts": ["./gate", "./hook-exec", "./hooks-active", "./parser", "@opencode-ai/plugin", "node:path"],
-      "v2.ts": ["./hooks-active", "./index"],
+      "index.ts": ["./agent-limits", "./gate", "./hook-exec", "./hooks-active", "./parser", "@opencode-ai/plugin", "node:path"],
+      "v2.ts": ["./agent-limits", "./hooks-active", "./index"],
       "hooks-active.ts": ["node:fs"],
+      "agent-limits.ts": ["node:fs", "node:path"],
     };
     for (const [moduleName, modules] of Object.entries(permitted)) {
       const source = await Bun.file(new URL(`./${moduleName}`, import.meta.url).pathname).text();
