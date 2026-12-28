@@ -21,15 +21,6 @@ export const LISTED: Record<Kind, string[]> = {
 const [DECOMPOSER, EXPLORER, REVIEWER] = LISTED.agent;
 const [CREATE_GOAL, CREATE_TASK, INIT, WORKFLOW] = LISTED.skill;
 
-/** A fault that a later task fixes: the check that lists what an install holds has to fail, and only in this way. */
-export interface Known {
-  /** The title of the task that fixes it. That task removes the mark. */
-  task: string;
-  /** What every problem of that check looks like while the fault is there. */
-  because: RegExp;
-}
-export const PLACE = "Install stride-opencode-lite where OpenCode looks for it and add only the files it uses";
-
 // --- The project ---
 
 export function run(program: string, args: string[], cwd: string, env: Record<string, string>): string {

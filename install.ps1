@@ -10,16 +10,20 @@ SILENT partial install.
 
 Behaviour mirrors install.sh phase for phase, with the same exit codes and the
 same message text, so the two cannot drift without the parity test failing. The
-only deliberate differences are the script name in each message and the flag
-spelling (-Force vs --force) — printing "install.sh" at a user who ran
-install.ps1 would be a defect, not parity.
+only deliberate differences are the script name in each message, the flag
+spelling (-Force vs --force), a plain hyphen for each long dash, which Windows
+PowerShell 5.1 can read as the end of a string, and one refusal more: on macOS and
+Linux, -Global stops at a backslash in the folder, which PowerShell cannot name.
+Printing "install.sh" at a user who ran install.ps1 would be a defect, not parity.
 
 VERIFICATION STATUS: this script is exercised by the test suite under
 PowerShell 7 (pwsh) on macOS. It has NOT been run on Windows, and not under
 Windows PowerShell 5.1. See README.md.
 
 .PARAMETER Global
-Install into ~/.config/opencode instead of ./.opencode.
+Install for all projects instead of into ./.opencode: into
+$XDG_CONFIG_HOME/opencode when that variable holds an absolute path, else into
+~/.config/opencode.
 
 .PARAMETER Force
 Overwrite files that are already there.
@@ -35,11 +39,13 @@ $ErrorActionPreference = 'Stop'
 
 function Show-Usage {
   @'
-install.ps1 — install stride-opencode-lite's skills, agents, commands and lib
-              specs where OpenCode discovers them.
+install.ps1 - install stride-opencode-lite's skills, agents and commands where
+              OpenCode discovers them.
 
-  .\install.ps1              install into .\.opencode\         (project-local)
-  .\install.ps1 -Global      install into ~/.config/opencode/  (all projects)
+  .\install.ps1              install into .\.opencode\ (project-local)
+  .\install.ps1 -Global      install for all projects: into
+                             $XDG_CONFIG_HOME/opencode/ when that variable holds
+                             an absolute path, else into ~/.config/opencode/
   .\install.ps1 -Force       overwrite files that are already there
   .\install.ps1 -Help        this message
 
@@ -71,12 +77,66 @@ if (-not (Test-Path (Join-Path $Src 'package.json')) -or
   exit 1
 }
 
-# $env:USERPROFILE on Windows, $HOME elsewhere. The fallback is what the macOS
-# pwsh run exercises — the Windows branch is NOT covered by any test here.
+# --- Where OpenCode looks ------------------------------------------------
+# $GlobalRoot is the folder OpenCode reads its global settings from, worked out
+# here and nowhere else, by the rule that install.sh explains.
+#
+# $env:USERPROFILE on Windows, $HOME elsewhere. The suite runs the Windows branch
+# on macOS with the variables made up, never on Windows. No test covers a person
+# with neither folder, since PowerShell fills in $HOME by itself.
+$onWindows = $env:OS -eq 'Windows_NT'
 $homeDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
-$GlobalRoot = Join-Path (Join-Path $homeDir '.config') 'opencode'
+$absolute = if ($onWindows) { '^([A-Za-z]:[\\/]|\\\\)' } else { '^/' }
+$configHome = $env:XDG_CONFIG_HOME
+$ignored = ''
+if ($configHome -notmatch $absolute) {
+  $ignored = $configHome
+  $configHome = if ($homeDir) { Join-Path $homeDir '.config' } else { '' }
+}
+# Not Join-Path, here and in the advisories below: it fails for a drive that is
+# not there.
+$GlobalRoot = if ($configHome) { [IO.Path]::Combine($configHome, 'opencode') } else { '' }
+# The folder OpenCode reads when it is started here: another one only after a
+# relative value.
+$readRoot = if ($ignored) { Join-Path (Join-Path (Get-Location).Path $ignored) 'opencode' } else { $GlobalRoot }
+# Where every earlier release put a global install.
+$FormerRoot = if ($homeDir) { Join-Path (Join-Path $homeDir '.config') 'opencode' } else { '' }
 $ProjectRoot = Join-Path (Get-Location).Path '.opencode'
+
+if ($Global) {
+  if (-not $GlobalRoot) {
+    [Console]::Error.WriteLine("install.ps1: cannot tell where your home folder is: HOME is not set.")
+    exit 1
+  }
+  # The system follows a link before it takes a .., and OpenCode does not.
+  if (($GlobalRoot -split '[\\/]') -contains '..') {
+    [Console]::Error.WriteLine("install.ps1: $GlobalRoot has a .. in it, which can lead OpenCode to another")
+    [Console]::Error.WriteLine("folder. Name the folder without it. Nothing was copied.")
+    exit 1
+  }
+  if (-not $onWindows -and $configHome.Contains('\')) {
+    [Console]::Error.WriteLine("install.ps1: $configHome has a backslash in it, which PowerShell reads as the")
+    [Console]::Error.WriteLine("start of another folder. Use install.sh. Nothing was copied.")
+    exit 1
+  }
+}
 $DestRoot = if ($Global) { $GlobalRoot } else { $ProjectRoot }
+
+# True when a link makes the two the same folder, which only a file in it can
+# tell. The file is written in the new install's folder and removed at once. A
+# folder that cannot be written counts as another one.
+function Test-SameFolder([string]$New, [string]$Old) {
+  if (-not (Test-Path -LiteralPath $New -PathType Container) -or -not (Test-Path -LiteralPath $Old -PathType Container)) { return $false }
+  $probe = '.stride-opencode-lite-' + [Guid]::NewGuid().ToString('N')
+  try { [IO.File]::WriteAllText((Join-Path $New $probe), '') } catch { return $false }
+  try { return (Test-Path -LiteralPath (Join-Path $Old $probe)) }
+  finally { Remove-Item -LiteralPath (Join-Path $New $probe) -Force }
+}
+
+# True for anything of that name, a link that leads nowhere included.
+function Test-There([string]$Path) {
+  return $null -ne (Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue)
+}
 
 # Enumerated from the source, never hard-coded: a literal list goes stale the
 # first time a skill is added.
@@ -89,7 +149,7 @@ function Get-Manifest {
       $out += ($_.FullName.Substring($Src.Length + 1) -replace '\\', '/')
     }
   }
-  foreach ($dir in @('agents', 'commands', 'lib')) {
+  foreach ($dir in @('agents', 'commands')) {
     $p = Join-Path $Src $dir
     if (Test-Path $p) {
       Get-ChildItem -Path $p -File -Filter '*.md' | ForEach-Object {
@@ -115,7 +175,7 @@ if (Test-Path $skillsRootCheck) {
 }
 if ($unmatched.Count -gt 0) {
   [Console]::Error.WriteLine("install.ps1: these files are inside a skill but are not .md, so the")
-  [Console]::Error.WriteLine("manifest does not match them — they would NOT be installed, and no check")
+  [Console]::Error.WriteLine("manifest does not match them - they would NOT be installed, and no check")
   [Console]::Error.WriteLine("would report it:")
   foreach ($u in $unmatched) { [Console]::Error.WriteLine("  $u") }
   [Console]::Error.WriteLine("")
@@ -127,7 +187,13 @@ if ($unmatched.Count -gt 0) {
 $collisions = @()
 foreach ($rel in $manifest) {
   $dest = Join-Path $DestRoot ($rel -replace '/', [IO.Path]::DirectorySeparatorChar)
-  if (Test-Path -LiteralPath $dest) { $collisions += $rel }
+  if (Test-There $dest) { $collisions += $rel }
+}
+# A skill folder of ours that is a link: the copy would follow it, to a folder
+# that may lie anywhere.
+foreach ($name in (Get-ChildItem -LiteralPath (Join-Path $Src 'skills') -Directory).Name) {
+  $there = Get-Item -LiteralPath (Join-Path (Join-Path $DestRoot 'skills') $name) -Force -ErrorAction SilentlyContinue
+  if ($there -and $there.LinkType) { $collisions += "skills/$name" }
 }
 
 if ($collisions.Count -gt 0 -and -not $Force) {
@@ -139,7 +205,7 @@ if ($collisions.Count -gt 0 -and -not $Force) {
 }
 
 # --- Copy ----------------------------------------------------------------
-foreach ($dir in @('skills', 'agents', 'commands', 'lib')) {
+foreach ($dir in @('skills', 'agents', 'commands')) {
   $null = New-Item -ItemType Directory -Force -Path (Join-Path $DestRoot $dir)
 }
 
@@ -148,7 +214,10 @@ foreach ($dir in @('skills', 'agents', 'commands', 'lib')) {
 if ($Force) {
   Get-ChildItem -Path (Join-Path $Src 'skills') -Directory | ForEach-Object {
     $target = Join-Path (Join-Path $DestRoot 'skills') $_.Name
-    if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force }
+    $there = Get-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
+    # Delete() takes a link away and never what it leads to.
+    if ($there -and $there.LinkType) { $there.Delete() }
+    elseif ($there) { Remove-Item -LiteralPath $target -Recurse -Force }
   }
 }
 
@@ -170,6 +239,10 @@ foreach ($rel in $manifest) {
     $null = New-Item -ItemType Directory -Force -Path $parent
     $lastDir = $parent
   }
+  # Copy-Item would write through a link, into a file that may lie anywhere. Only
+  # -Force gets here with one, and then the new file takes the link's place.
+  $there = Get-Item -LiteralPath $destFile -Force -ErrorAction SilentlyContinue
+  if ($there -and $there.LinkType -eq 'SymbolicLink') { $there.Delete() }
   Copy-Item -LiteralPath (Join-Path $Src $native) -Destination $destFile -Force
 }
 
@@ -207,7 +280,7 @@ $countDrift = @()
 $noGitRecord = $false
 $null = & git -C $Src rev-parse --is-inside-work-tree 2>$null
 if ($LASTEXITCODE -eq 0) {
-  $tracked = (& git -C $Src ls-files -- skills agents commands lib 2>$null |
+  $tracked = (& git -C $Src ls-files -- skills agents commands 2>$null |
               Where-Object { $_ -like '*.md' } | Sort-Object)
   $enumerated = ($manifest | Sort-Object)
   $absent = $tracked | Where-Object { $enumerated -notcontains $_ }
@@ -225,15 +298,15 @@ foreach ($decisive in @('skills/stride-opencode-lite-workflow/SKILL.md',
   if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { $countDrift += "$decisive did not land" }
 }
 
-foreach ($dir in @('skills', 'agents', 'commands', 'lib')) {
+foreach ($dir in @('skills', 'agents', 'commands')) {
   $p = Join-Path $DestRoot $dir
-  if (-not (Test-Path $p) -or -not (Get-ChildItem -Path $p -Recurse -File)) {
+  if (-not (Test-Path -LiteralPath $p) -or -not (Get-ChildItem -LiteralPath $p -Recurse -File)) {
     $countDrift += "$dir/ is empty after install"
   }
 }
 
 if ($missing.Count -gt 0 -or $differing.Count -gt 0 -or $emptySource.Count -gt 0 -or $countDrift.Count -gt 0 -or $installed -ne $expected) {
-  [Console]::Error.WriteLine("install.ps1: INSTALL IS INCOMPLETE — $installed of $expected files verified at $DestRoot")
+  [Console]::Error.WriteLine("install.ps1: INSTALL IS INCOMPLETE - $installed of $expected files verified at $DestRoot")
   if ($missing.Count -gt 0) {
     [Console]::Error.WriteLine("Missing after copy:")
     foreach ($m in $missing) { [Console]::Error.WriteLine("  $m") }
@@ -254,33 +327,101 @@ if ($missing.Count -gt 0 -or $differing.Count -gt 0 -or $emptySource.Count -gt 0
   exit 1
 }
 
-$skillCount = (Get-ChildItem -Path (Join-Path $DestRoot 'skills') -Directory |
+$skillCount = (Get-ChildItem -LiteralPath (Join-Path $DestRoot 'skills') -Directory |
                Where-Object { $_.Name -like 'stride-opencode-lite-*' }).Count
 Write-Output "Verified $installed of $expected files at $DestRoot (byte-identical to source)."
 Write-Output ("  Skills:   {0}" -f $skillCount)
-Write-Output ("  Agents:   {0}" -f (Get-ChildItem -Path (Join-Path $DestRoot 'agents') -File -Filter '*.md').Count)
-Write-Output ("  Commands: {0}" -f (Get-ChildItem -Path (Join-Path $DestRoot 'commands') -File -Filter '*.md').Count)
-Write-Output ("  Lib:      {0}" -f (Get-ChildItem -Path (Join-Path $DestRoot 'lib') -File -Filter '*.md').Count)
+Write-Output ("  Agents:   {0}" -f (Get-ChildItem -LiteralPath (Join-Path $DestRoot 'agents') -File -Filter '*.md').Count)
+Write-Output ("  Commands: {0}" -f (Get-ChildItem -LiteralPath (Join-Path $DestRoot 'commands') -File -Filter '*.md').Count)
 if ($noGitRecord) {
   Write-Output "  (source is not a git checkout, so completeness of the SOURCE was not"
-  Write-Output "   verified — only that everything present in it was copied intact.)"
+  Write-Output "   verified - only that everything present in it was copied intact.)"
+}
+
+# --- Advisory: a value of XDG_CONFIG_HOME that was not used --------------
+if ($Global -and $ignored) {
+  [Console]::Error.WriteLine("")
+  [Console]::Error.WriteLine("install.ps1: NOTE - XDG_CONFIG_HOME does not hold an absolute path, so it was")
+  [Console]::Error.WriteLine("not used. OpenCode uses the value as it is and will not find this install.")
+  [Console]::Error.WriteLine("Set the variable to an absolute path and install again.")
+}
+
+# --- Advisory: OpenCode 2 with a settings folder of its own --------------
+if ($Global -and $env:OPENCODE_CONFIG_DIR -and -not (Test-SameFolder $DestRoot $env:OPENCODE_CONFIG_DIR)) {
+  [Console]::Error.WriteLine("")
+  [Console]::Error.WriteLine("install.ps1: NOTE - OPENCODE_CONFIG_DIR names another folder. OpenCode 2 reads")
+  [Console]::Error.WriteLine("that one in place of the folder above, and will not find this install while the")
+  [Console]::Error.WriteLine("variable is set. OpenCode 1 reads both. An install in a project works in both.")
 }
 
 # --- Advisory: is the plugin actually registered? ------------------------
-$registered = $false
-$homeDir2 = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
-foreach ($cfg in @((Join-Path (Get-Location).Path 'opencode.json'),
-                   (Join-Path (Join-Path (Join-Path $homeDir2 '.config') 'opencode') 'opencode.json'))) {
-  if ((Test-Path -LiteralPath $cfg) -and
-      (Select-String -LiteralPath $cfg -Pattern 'stride-opencode-lite' -Quiet)) {
-    $registered = $true
+# The settings files that OpenCode 1 or OpenCode 2 reads, there or not. The same
+# list as install.sh's, which says which version leaves out what.
+function Get-SettingsFiles {
+  $dir = (Get-Location).Path
+  while ($dir) {
+    foreach ($folder in @($dir, [IO.Path]::Combine($dir, '.opencode'))) {
+      [IO.Path]::Combine($folder, 'opencode.json')
+      [IO.Path]::Combine($folder, 'opencode.jsonc')
+    }
+    # Not Split-Path, which leaves out the root on macOS and Linux.
+    $dir = [IO.Path]::GetDirectoryName($dir)
   }
+  if ($readRoot) { [IO.Path]::Combine($readRoot, 'config.json') }
+  foreach ($folder in @($readRoot, $env:OPENCODE_CONFIG_DIR)) {
+    if ($folder) {
+      foreach ($name in @('opencode.json', 'opencode.jsonc')) { [IO.Path]::Combine($folder, $name) }
+    }
+  }
+  if ($homeDir) {
+    foreach ($name in @('opencode.json', 'opencode.jsonc')) { [IO.Path]::Combine($homeDir, '.opencode', $name) }
+  }
+  if ($env:OPENCODE_CONFIG) { $env:OPENCODE_CONFIG }
+  $system = if ($onWindows) { [IO.Path]::Combine($(if ($env:ProgramData) { $env:ProgramData } else { 'C:\ProgramData' }), 'opencode') }
+    elseif ($IsMacOS) { '/Library/Application Support/opencode' } else { '/etc/opencode' }
+  foreach ($name in @('opencode.json', 'opencode.jsonc')) { [IO.Path]::Combine($system, $name) }
+}
+
+# True when the settings in $Text name the plugin in their `plugin` or `plugins`
+# list. A comment does not count, and neither does another setting. The same
+# reading as names_plugin in install.sh.
+function Test-Registered([string]$Text) {
+  $depth = 0; $listed = $false; $key = ''; $last = ''
+  $tokens = [regex]::Matches($Text, '"(?:[^"\\\r\n]|\\.)*"|//[^\r\n]*|/\*[\s\S]*?(?:\*/|\z)|[\[\]{}:]')
+  foreach ($token in $tokens) {
+    $token = $token.Value
+    if ($token.StartsWith('/')) { continue }
+    elseif ($token -eq ':') { $key = $last }
+    elseif ($token -eq '[' -or $token -eq '{') {
+      $depth++
+      if ($depth -eq 2 -and $token -eq '[' -and ($key -ceq '"plugin"' -or $key -ceq '"plugins"')) { $listed = $true }
+    }
+    elseif ($token -eq ']' -or $token -eq '}') { $depth--; if ($depth -lt 2) { $listed = $false } }
+    else {
+      $last = $token
+      if ($listed -and $token.Contains('stride-opencode-lite')) { return $true }
+    }
+  }
+  return $false
+}
+
+$registered = Test-Registered "$env:OPENCODE_CONFIG_CONTENT"
+foreach ($cfg in @(Get-SettingsFiles)) {
+  if ($registered) { break }
+  if (-not (Test-Path -LiteralPath $cfg -PathType Leaf)) { continue }
+  try { $registered = Test-Registered ([IO.File]::ReadAllText((Convert-Path -LiteralPath $cfg))) } catch { continue }
 }
 if (-not $registered) {
+  $where = if ($GlobalRoot) { [IO.Path]::Combine($GlobalRoot, 'opencode.json') } else { 'your settings folder' }
   [Console]::Error.WriteLine("")
-  [Console]::Error.WriteLine("install.ps1: NOTE — the artifacts are installed, but no opencode.json I can")
-  [Console]::Error.WriteLine("see registers this plugin, so no hook section will ever fire. That is step 1")
-  [Console]::Error.WriteLine("of the two-step install:")
+  [Console]::Error.WriteLine("install.ps1: NOTE - the artifacts are installed, but none of OpenCode's settings")
+  [Console]::Error.WriteLine("files that I can see registers this plugin, so no hook section will ever fire.")
+  if ($ignored) {
+    [Console]::Error.WriteLine("That is step 1 of the two-step install. In opencode.json in your project:")
+  } else {
+    [Console]::Error.WriteLine("That is step 1 of the two-step install. In opencode.json in your project, or in")
+    [Console]::Error.WriteLine("${where}:")
+  }
   [Console]::Error.WriteLine("")
   [Console]::Error.WriteLine('    { "plugin": ["github:cheezy/stride-opencode-lite"] }     (OpenCode 1)')
   [Console]::Error.WriteLine('    { "plugins": ["github:cheezy/stride-opencode-lite"] }    (OpenCode 2)')
@@ -296,20 +437,29 @@ $oldNames = [ordered]@{
   'agents/create-decomposer.md' = '`stride-opencode-lite-create-goal`'
   'commands/init.md'            = 'skills/stride-opencode-lite-init/SKILL.md'
 }
-$oldLite = @()
-$notLite = @()
-foreach ($root in @($ProjectRoot, $GlobalRoot)) {
+# The old files under $Root, each with whether it is Lite's.
+function Get-OldFiles([string]$Root) {
   foreach ($rel in $oldNames.Keys) {
-    $file = Join-Path $root ($rel -replace '/', [IO.Path]::DirectorySeparatorChar)
+    $file = [IO.Path]::Combine($Root, ($rel -replace '/', [IO.Path]::DirectorySeparatorChar))
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { continue }
-    try { $text = [IO.File]::ReadAllText($file) } catch { $notLite += "$file (could not be read)"; continue }
-    if ($text.Contains($oldNames[$rel])) {
-      $oldLite += $file
-    } else {
-      $notLite += $file
-    }
+    try { $text = [IO.File]::ReadAllText($file) }
+    catch { [pscustomobject]@{ Lite = $false; File = "$file (could not be read)" }; continue }
+    [pscustomobject]@{ Lite = $text.Contains($oldNames[$rel]); File = $file }
   }
 }
+# The four files that every earlier release put into the lib folder, which is
+# shared, under names that any plugin could use.
+function Get-OldLibFiles([string]$Root) {
+  foreach ($name in @('load_requirements_dir', 'parse_args', 'resolve_output_path', 'slugify')) {
+    $file = [IO.Path]::Combine($Root, 'lib', "$name.md")
+    if (Test-Path -LiteralPath $file -PathType Leaf) { $file }
+  }
+}
+$roots = @($ProjectRoot, $GlobalRoot) | Where-Object { $_ }
+$old = @($roots | ForEach-Object { Get-OldFiles $_ })
+$oldLite = @($old | Where-Object { $_.Lite } | ForEach-Object { $_.File })
+$notLite = @($old | Where-Object { -not $_.Lite } | ForEach-Object { $_.File })
+$oldLib = @($roots | ForEach-Object { Get-OldLibFiles $_ })
 if ($oldLite.Count -gt 0) {
   [Console]::Error.WriteLine("")
   [Console]::Error.WriteLine("install.ps1: NOTE - an earlier version of Lite left these files, which this")
@@ -332,4 +482,34 @@ if ($oldLite.Count + $notLite.Count -gt 0) {
   [Console]::Error.WriteLine("")
   [Console]::Error.WriteLine("To tell them apart: Lite's old files name stride-opencode-lite in their text,")
   [Console]::Error.WriteLine("and the full plugin's files do not.")
+}
+if ($oldLib.Count -gt 0) {
+  [Console]::Error.WriteLine("")
+  [Console]::Error.WriteLine("install.ps1: NOTE - earlier versions of Lite put files with these names into the")
+  [Console]::Error.WriteLine("lib folder, and this version uses none of them. Nothing was deleted:")
+  [Console]::Error.WriteLine("")
+  foreach ($f in $oldLib) { [Console]::Error.WriteLine("  $f") }
+  [Console]::Error.WriteLine("")
+  [Console]::Error.WriteLine("Delete those that nothing else of yours uses.")
+}
+
+# With XDG_CONFIG_HOME set, OpenCode does not read ~/.config/opencode, where the
+# earlier versions always wrote.
+if ($Global -and $FormerRoot -and -not (Test-SameFolder $DestRoot $FormerRoot)) {
+  $names = $manifest | ForEach-Object { $_ -replace '^(skills/[^/]*)/.*', '$1' } | Sort-Object -Unique
+  $former = @($names | ForEach-Object { Join-Path $FormerRoot ($_ -replace '/', [IO.Path]::DirectorySeparatorChar) } | Where-Object { Test-There $_ })
+  $former += @(Get-OldFiles $FormerRoot | Where-Object { $_.Lite } | ForEach-Object { $_.File })
+  $former += @(Get-OldLibFiles $FormerRoot)
+  $same = @('skills', 'agents', 'commands', 'lib') | Where-Object { Test-SameFolder (Join-Path $DestRoot $_) (Join-Path $FormerRoot $_) }
+  $former = @($former | Where-Object { $same -notcontains (Split-Path -Leaf (Split-Path -Parent $_)) })
+  if ($former.Count -gt 0) {
+    [Console]::Error.WriteLine("")
+    [Console]::Error.WriteLine("install.ps1: NOTE - XDG_CONFIG_HOME names another folder, so OpenCode does not")
+    [Console]::Error.WriteLine("read ${FormerRoot}. These in it have names of Lite's, probably from an")
+    [Console]::Error.WriteLine("older install. Nothing was deleted:")
+    [Console]::Error.WriteLine("")
+    foreach ($f in $former) { [Console]::Error.WriteLine("  $f") }
+    [Console]::Error.WriteLine("")
+    [Console]::Error.WriteLine("Delete those that nothing else of yours uses.")
+  }
 }

@@ -15,8 +15,6 @@ hook file.
 > - `lib/select_workflow_branch.md` and the `task-enricher` and
 >   `hook-diagnostician` agents are unported (4 of stride-lite's 5 lib specs, 3 of
 >   its 5 agents), and no ported skill dispatches them.
-> - `bun run test:host` works this plugin in a real OpenCode 1 and OpenCode 2,
->   and names the faults it still meets there.
 >
 > `AGENTS.md` carries the full Known gaps list, which is the authority. This
 > README will be expanded when the port is complete.
@@ -29,9 +27,9 @@ each step without the other fails silently in its own way.
 
 ### Step 1 — register the plugin
 
-Name it in your project's `opencode.json`, or in
-`~/.config/opencode/opencode.json` for every project. The key depends on your
-OpenCode version, and OpenCode 1 ignores the key of OpenCode 2.
+Name it in your project's `opencode.json`, or for every project in the
+`opencode.json` of [OpenCode's settings folder](#the-settings-folder). The key
+depends on your OpenCode version, and OpenCode 1 ignores the key of OpenCode 2.
 
 **OpenCode 1** (tested with 1.19.6), `plugin`:
 
@@ -71,7 +69,7 @@ that file, and OpenCode 2 skips it.
 git clone https://github.com/cheezy/stride-opencode-lite.git
 cd stride-opencode-lite
 ./install.sh            # into ./.opencode/ of the project you are in
-./install.sh --global   # into ~/.config/opencode/
+./install.sh --global   # for all projects, into OpenCode's settings folder
 ```
 
 On Windows, or anywhere with PowerShell:
@@ -80,6 +78,28 @@ On Windows, or anywhere with PowerShell:
 .\install.ps1
 .\install.ps1 -Global
 ```
+
+#### The settings folder
+
+OpenCode reads what is meant for all projects from `$XDG_CONFIG_HOME/opencode/`
+when that variable is set, and from `~/.config/opencode/` when it is not. A global
+install goes to the first when the variable holds an absolute path, and to the
+second when it is unset, empty or relative. The installer prints the folder it
+used.
+
+- **With `OPENCODE_CONFIG_DIR` set, OpenCode 2 reads the folder it names instead**, and
+  OpenCode 1 reads both. A global install does not go there, and says so when that is
+  another folder. Use a project install then.
+- **OpenCode takes a relative value as it is**, so the installer then says that
+  OpenCode will not find the install.
+- **It stops before it copies anything** when the path has a `..` in it, since that
+  can lead OpenCode to another folder. On macOS and Linux, `install.ps1` does not
+  accept a backslash in it either.
+- **After you set, change or unset the variable, install again.** Earlier releases
+  always wrote to `~/.config/opencode/`. When that is not the folder OpenCode
+  reads, a global install names what it finds of Lite there and deletes nothing.
+
+A project install goes to `.opencode/`, whatever the variable holds.
 
 ### What goes wrong if you skip one
 
@@ -94,8 +114,16 @@ colliding path, and copies nothing when it refuses. After copying it verifies
 what landed **byte for byte** against the source and exits non-zero naming each
 file that is missing or corrupt — a partial copy is the exact failure being
 guarded against, so a check that cannot fail would be worse than none. It also
-warns when no `opencode.json` it can see registers the plugin, which is the only
-thing that makes Step 1 visible rather than merely documented.
+warns when no settings file it can see registers the plugin, which is the only
+thing that makes Step 1 visible rather than merely documented. It looks at
+`opencode.json` and `opencode.jsonc` in the project, in the folders above it, in
+their `.opencode` folders, in the settings folder (there also `config.json`), in
+`~/.opencode` and in the system's folder, such as `/etc/opencode`, and at what
+`OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR` and `OPENCODE_CONFIG_CONTENT` give. Only an
+entry in the `plugin` or `plugins` list counts, not a comment. It does not check that
+the key or the place fits your OpenCode version: OpenCode 1 reads nothing above the
+top of the git repository, and OpenCode 2 reads `~/.opencode` only for a project
+below your home folder.
 
 Neither installer needs elevated privileges. If you are reaching for `sudo`, the
 target path is wrong.
@@ -148,11 +176,15 @@ the check prints nothing, OpenCode may still use its copy of one of them:
    `agents/task-explorer.md`, `agents/task-reviewer.md`,
    `agents/create-decomposer.md` and `commands/init.md`. While they are there,
    they can take the place of the full plugin's agents and of OpenCode's own
-   `/init`. The installer looks in the project's `.opencode` and in
-   `~/.config/opencode`, names each file it finds, and deletes none. Keep the full
+   `/init`. The installer looks in the project's `.opencode` and in the settings
+   folder, names each file it finds, and deletes none. Keep the full
    plugin's `task-explorer.md` and `task-reviewer.md`: Lite's old files name
    `stride-opencode-lite` in their text, and the full plugin's do not.
-5. **Restart OpenCode and run the check above.**
+5. **Delete the old helper files**, if no other plugin uses them. Earlier releases
+   also copied `load_requirements_dir.md`, `parse_args.md`, `resolve_output_path.md`
+   and `slugify.md` into a `lib/` folder beside `skills/`. Nothing of this version
+   reads them. The installer names those it finds and deletes none.
+6. **Restart OpenCode and run the check above.**
 
 Name the plugin once. If your project's settings and your own name it in two ways,
 such as a clone and the GitHub address, only one of the two copies runs a section,
@@ -165,13 +197,12 @@ for these directories. The first match wins per skill or agent name.
 
 | Resource | Project-local | Global |
 |---|---|---|
-| Skills | `.opencode/skills/<name>/SKILL.md` (also `.claude/skills/`, `.agents/skills/`) | `~/.config/opencode/skills/<name>/SKILL.md` |
-| Agents | `.opencode/agents/<name>.md` | `~/.config/opencode/agents/<name>.md` |
-| Commands | `.opencode/commands/<name>.md` | `~/.config/opencode/commands/<name>.md` |
+| Skills | `.opencode/skills/<name>/SKILL.md` (also `.claude/skills/`, `.agents/skills/`) | `<settings folder>/skills/<name>/SKILL.md` |
+| Agents | `.opencode/agents/<name>.md` | `<settings folder>/agents/<name>.md` |
+| Commands | `.opencode/commands/<name>.md` | `<settings folder>/commands/<name>.md` |
 
-The `lib/` specs are copied to `<config-dir>/lib/` too. They are documentation:
-the two creation skills hold their shell helpers themselves, so nothing reads
-that folder while a command runs.
+`<settings folder>` is `~/.config/opencode`, or `$XDG_CONFIG_HOME/opencode`: see
+[The settings folder](#the-settings-folder).
 
 **A note on names.** Every skill and agent of this plugin has a name that starts
 with `stride-opencode-lite-`, and its init command is `/stride-lite-init`. So it
@@ -179,7 +210,8 @@ can be installed beside the full
 [`stride-opencode`](https://github.com/cheezy/stride-opencode) plugin, each of
 them in the project or for all projects, and OpenCode keeps its own `/init`.
 
-**What is not installed**, deliberately: `fixtures/` (a test corpus pinned to
+**What is not installed**, deliberately: `lib/` (the specs of the shell helpers,
+which the two creation skills hold themselves), `fixtures/` (a test corpus pinned to
 stride-lite, with no runtime role), `src/` (the plugin itself, loaded by
 reference rather than copied), `test/`, and `AGENTS.md` — that file is
 contributor notes for this repository, not orientation to drop into your project
@@ -582,11 +614,6 @@ about 100 seconds once the downloads are there, and it is not part of `bun test`
   when a program tries to reach an address outside this machine through the proxy
   that OpenCode's environment names. While the test unpacks OpenCode and asks it
   for its version, such a call is only refused.
-- **A line that starts with `known`** is a fault that a later change will mend.
-  The line under it names that change. The test expects exactly that fault.
-  When the check passes, the run fails until its mark is removed in
-  `test/host/run.ts`. When it fails in another way, the run fails until that
-  other fault is mended.
 - **It does not cover** what a real model writes, an install with `install.ps1`,
   a plugin entry that names this GitHub repository, other OpenCode versions, or
   a call to the outside by a program that ignores the proxy settings.

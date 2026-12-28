@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — a global install went to a folder that OpenCode may not read, and put unused files in a shared one (D584)
+
+OpenCode reads its global commands, agents and skills from `$XDG_CONFIG_HOME/opencode/`
+when that variable is set. The installers always wrote to `~/.config/opencode/`, so with
+the variable set to another folder OpenCode listed nothing of this plugin.
+
+- `install.sh --global` and `install.ps1 -Global` now use `$XDG_CONFIG_HOME/opencode/`
+  when the variable holds an absolute path, and `~/.config/opencode/` when it is unset,
+  empty or relative. They print the folder they used, and say so when a relative value
+  was not used. A `..` in the path stops them before they copy anything.
+- With `OPENCODE_CONFIG_DIR` set, OpenCode 2 reads the folder it names and not the global
+  one. A global install now says so.
+- **If you have set that variable, your next global install goes to another folder than
+  the last one.** The installer names what it finds of Lite in `~/.config/opencode/` and
+  leaves it there. A project install goes where it always went.
+- The four files of `lib/` are no longer installed. Nothing read them, and their folder
+  is shared with other plugins. **After an update, delete the old ones yourself** if
+  nothing else uses them: `load_requirements_dir.md`, `parse_args.md`,
+  `resolve_output_path.md` and `slugify.md` in the `lib/` folder beside `skills/`. The
+  installers name them and delete none.
+- The note that the plugin is not registered now stays away for a plugin named in
+  `opencode.jsonc`, in the project's `.opencode` folder, in a folder above the project,
+  in the system's folder, or in the files that OpenCode's own variables name. It no
+  longer stays away for a comment, or for a setting of one of Lite's agents.
+- `--force` and `-Force` now replace a link that stands in a file's place, and leave the
+  file it led to as it was. Before, they wrote into that file. Without `--force`, a skill
+  folder of this plugin that is a link stops the install, wherever it leads.
+- `install.ps1` now works with a `[` in the folder's path.
+- `install.sh` no longer calls an install incomplete when `skills`, `agents` or `commands`
+  is a link to a folder.
+
 ### Security — the creation commands say that OpenCode runs shell marks in what you type after them (D583)
 
 OpenCode puts the arguments into a command's text and then runs every shell mark in it,
@@ -126,7 +157,7 @@ agent. The command `init` took the place of OpenCode's own `/init`.
   and the command is `/stride-lite-init`. The skills keep their names.
 - **After an update, delete the old files yourself:** `agents/task-explorer.md`,
   `agents/task-reviewer.md`, `agents/create-decomposer.md` and `commands/init.md`.
-  Both installers look in the project's `.opencode` and in `~/.config/opencode`,
+  Both installers look in the project's `.opencode` and in OpenCode's settings folder,
   name each one they find, say how to tell Lite's from the full plugin's, and
   delete none.
 - The workflow skill no longer describes calls to `hook-diagnostician` and
@@ -160,9 +191,8 @@ copy of the old release, and OpenCode 2 needs the key `plugins`, not `plugin`.
 `bun run test:host` installs this plugin with `install.sh` and works it in
 OpenCode 1.19.6 and OpenCode 2.6.7 with a scripted model. It checks what
 OpenCode lists after an install, that it loads the plugin, which sections of
-`.stride_lite.md` run while a goal is worked, and what each command sends. A
-fault that a later change will mend is a case that must fail, with that change's
-name. The README says what the test needs, downloads and does not cover.
+`.stride_lite.md` run while a goal is worked, and what each command sends. The
+README says what the test needs, downloads and does not cover.
 
 ### Fixed — the workflow skill could not be used in OpenCode 1 (W3402)
 

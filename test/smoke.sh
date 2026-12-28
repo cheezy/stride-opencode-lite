@@ -732,7 +732,8 @@ readme_counts_agree() {  # $1 = README to check, $2 = root to count
   local readme="$1" root="$2" bad="" w
   local n_lib n_agents n_skills n_commands
 
-  n_lib=$(find "$root/lib" -maxdepth 1 -type f -name '*.md' | wc -l | tr -d ' ')
+  # Always the repository's: an install holds none of them.
+  n_lib=$(find "$REPO_ROOT/lib" -maxdepth 1 -type f -name '*.md' | wc -l | tr -d ' ')
   n_agents=$(find "$root/agents" -maxdepth 1 -type f -name '*.md' | wc -l | tr -d ' ')
   n_skills=$(find "$root/skills" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')
   n_commands=$(find "$root/commands" -maxdepth 1 -type f -name '*.md' | wc -l | tr -d ' ')
@@ -772,11 +773,11 @@ else
   ok "readme: the count check detects a wrong number (negative control)"
 fi
 
-# And against what install.sh actually delivered. HOME and cwd are redirected
-# into $WORK so this can never touch the real ~/.config/opencode.
+# And against what install.sh actually delivered. HOME, XDG_CONFIG_HOME and cwd
+# are redirected into $WORK so this can never touch the real settings folder.
 if [ -x "$REPO_ROOT/install.sh" ]; then
   mkdir -p "$WORK/proj" "$WORK/fakehome"
-  if ( cd "$WORK/proj" && HOME="$WORK/fakehome" bash "$REPO_ROOT/install.sh" ) >"$WORK/install.log" 2>&1; then
+  if ( cd "$WORK/proj" && HOME="$WORK/fakehome" XDG_CONFIG_HOME="$WORK/fakehome/.config" bash "$REPO_ROOT/install.sh" ) >"$WORK/install.log" 2>&1; then
     if readme_counts_agree "$README_FILE" "$WORK/proj/.opencode"; then
       ok "readme: the documented counts match what install.sh delivers"
     else

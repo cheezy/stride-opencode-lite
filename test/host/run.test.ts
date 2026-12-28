@@ -14,7 +14,7 @@ import { type Case, casesOf, hookFile, type Install, type Left, LISTED, loadErro
 import { addressIn } from "./drive";
 import { agentMark, startModelServer, toolCall, type Action, type AgentPlay, type ModelServer, type Playing, type Script } from "./model-server";
 import { lostItsParent, ProcessTracker } from "./processes";
-import { allChecks, allPassed, CHECKS, copyPlugin, judge, main, packPlugin, SERVERS, unlisted, type Options } from "./run";
+import { allChecks, allPassed, CHECKS, copyPlugin, main, packPlugin, unlisted, type Options } from "./run";
 import {
   childEnv,
   findRelease,
@@ -99,7 +99,7 @@ function emptyOpenCode(delayMs: number) {
 
 async function runMain({ limits, ...options }: Options) {
   const lines: string[] = [];
-  const quick = { start: 10_000, missing: 100, grace: 200, ...limits };
+  const quick = { start: 10_000, grace: 200, ...limits };
   const passed = await main({ print: (line) => lines.push(line), casesEach: 1, installs: ["project"], ...options, limits: quick });
   return { passed, output: lines.join("\n") };
 }
@@ -1050,57 +1050,6 @@ describe("a case", () => {
   });
 });
 
-// --- The marks ---
-
-describe("a mark", () => {
-  const known = { task: "Mend it", because: /^it is broken/ };
-
-  test("a marked check that fails as its mark says passes and names the task", () => {
-    expect(judge("a", ["it is broken", "it is broken here too"], known)).toEqual({ name: "a", ok: true, detail: "it is broken\nit is broken here too", known: "Mend it" });
-  });
-
-  test("a marked check that passes fails the run and says to remove the mark", () => {
-    const check = judge("a", [], known);
-    expect(check).toMatchObject({ ok: false, detail: expect.stringContaining('marked as failing until "Mend it"; remove the mark') });
-    expect(check).not.toHaveProperty("known");
-  });
-
-  test("a marked check that fails in another way fails the run, also when only one of its problems is another", () => {
-    for (const problems of [["it is late"], ["it is broken", "it is late"], ["it is late", "it is broken"]]) {
-      const check = judge("a", problems, known);
-      expect(check).toMatchObject({ ok: false, detail: expect.stringMatching(/another way than its mark says:\nit is late$/) });
-      expect(check).not.toHaveProperty("known");
-    }
-  });
-
-  test("an unmarked check fails on any problem", () => {
-    expect(judge("a", [])).toEqual({ name: "a", ok: true });
-    expect(judge("a", ["it is broken"])).toEqual({ name: "a", ok: false, detail: "it is broken" });
-  });
-
-  test("every mark names one of the later tasks, and its pattern matches neither a time limit, a server's end nor a missing tool", () => {
-    const later = [
-      "Install stride-opencode-lite where OpenCode looks for it and add only the files it uses",
-    ];
-    const others = [
-      "",
-      "the case did not finish within its time limit",
-      "OpenCode's server ended by itself with 1",
-      "OpenCode did not start its server within its time limit and was stopped",
-      "OpenCode asked for leave: edit a.md",
-      ...["skill", "task", "subagent", "bash", "shell"].map((tool) => `OpenCode offers no tool "${tool}"; it offers: read`),
-      `${LISTED.agent[2]}: OpenCode offers no tool "read"; it offers: skill`,
-    ];
-    const marks = Object.values(SERVERS).flatMap(({ known }) => known ?? []);
-    expect(marks).not.toEqual([]);
-    for (const { task, because } of marks) {
-      expect(later).toContain(task);
-      expect(because.flags).not.toMatch(/[gy]/);
-      expect(others.filter((problem) => because.test(problem))).toEqual([]);
-    }
-  });
-});
-
 // --- The releases ---
 
 describe("the releases", () => {
@@ -1192,7 +1141,6 @@ describe("a run", () => {
     expect(passed).toBe(false);
     expect(output).toContain("OpenCode did not start its server within its time limit and was stopped");
     expect(output).toContain("The host test FAILED");
-    expect(output).not.toMatch(/^known /m);
     // Three processes of each version's server.
     expect(pids()).toHaveLength(6);
     expect(pids().filter(alive)).toEqual([]);
@@ -1239,7 +1187,6 @@ describe("a run", () => {
         for (const name of [CHECKS.lists(host, install), ...casesOf(install).map((tested) => CHECKS.works(host, tested))]) expect(output).toContain(`FAIL   ${name}`);
       }
     }
-    expect(output).not.toMatch(/^known /m);
   });
 
   test("a server that cannot be started fails its checks with the reason, and the others are still made", async () => {

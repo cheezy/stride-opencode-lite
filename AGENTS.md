@@ -137,18 +137,24 @@ where it starts an agent, and never tells the model to write an `@` name.
 ## Installation and the installers
 
 Installation is two steps, and each without the other fails silently:
-registering the plugin in `opencode.json` starts the hook layer but creates no
+registering the plugin in OpenCode's settings starts the hook layer but creates no
 skills; copying the artifacts makes them discoverable but fires no hook.
 `install.sh` and `install.ps1` are step two.
 
-Targets are `./.opencode/` (default) or `~/.config/opencode/` (`--global` /
-`-Global`), holding `skills/`, `agents/`, `commands/` and `lib/`.
+Targets are `./.opencode/` (default) or, with `--global` / `-Global`, OpenCode's
+settings folder: `$XDG_CONFIG_HOME/opencode/` when that variable holds an absolute
+path, else `~/.config/opencode/`. Each holds `skills/`, `agents/` and `commands/`.
+**Each installer works the settings folder out in one place**, near its top; the copy,
+the messages and the notes all use that value. Never spell the folder a second time.
+The only other mention is the folder the earlier releases wrote to, which a global
+install looks into to name what is left there.
 
 **Deliberate divergences from `stride-opencode-ideation/install.sh`**, which was
 the structural model:
 
 | Divergence | Why |
 |---|---|
+| `lib/` is not installed | The creation skills hold its functions, so an installed copy would have no reader and could overwrite another plugin's file. `test/install.test.ts` pins the whole list of installed files. |
 | `fixtures/` is not installed | A test corpus pinned to stride-lite with no runtime role. Ideation copies its own. |
 | `AGENTS.md` is not installed | Ideation merges a managed block into the user's root `AGENTS.md`. This file is 600 lines of contributor notes, not consumer orientation. |
 | No `git clone` fallback | Ideation's fallback triggers when the surface looks incomplete, which would silently repair a mutilated checkout by replacing it — and make the verification below unfalsifiable. |
@@ -185,6 +191,10 @@ on Windows, nor under Windows PowerShell 5.1, so `$env:USERPROFILE` resolution,
 backslash paths, the 260-character path limit and execution policy are
 unverified. Do not write "Windows support" anywhere without that qualification.
 
+**No long dash in a text that `install.ps1` prints.** The file has no BOM, and
+Windows PowerShell 5.1 then reads the last byte of such a dash as a quote mark that
+ends the string. Write a hyphen there; `test/install.test.ts` checks it.
+
 **Never use `Get-Content | Set-Content` in the PowerShell installer.** That
 round-trip re-encodes and adds a BOM under 5.1, which would break the
 byte-identity promise the fixtures pin. `Copy-Item` only, verified with
@@ -210,11 +220,10 @@ byte-identity promise the fixtures pin. `Copy-Item` only, verified with
 contract and its reference implementation, a shell function.
 
 **A skill never reads a file from `lib/`.** OpenCode loads a skill's own text and
-nothing beside it, and an installed copy of `lib/` is not in the project the
-model works in. So the two creation skills hold the four functions themselves,
-letter for letter, and `test/helpers.test.ts` fails when a copy and its spec
-differ, or when a skill, a command or an agent names one of these files. Change
-the function in the spec and in both skills together.
+nothing beside it, and `lib/` is not installed. So the two creation skills hold the
+four functions themselves, letter for letter, and `test/helpers.test.ts` fails when
+a copy and its spec differ, or when a skill, a command or an agent names one of
+these files. Change the function in the spec and in both skills together.
 
 The names and defaults come from stride-lite. These are the four helpers:
 

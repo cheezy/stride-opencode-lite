@@ -14,7 +14,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync,
 import { constants, tmpdir } from "node:os";
 import { basename, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
-import { casesOf, hookFile, installFullPlugin, LISTED, makeProject, PLACE, problemsOf, REPO, run, typedIn, type Case, type Install, type Known } from "./cases";
+import { casesOf, hookFile, installFullPlugin, LISTED, makeProject, problemsOf, REPO, run, typedIn, type Case, type Install } from "./cases";
 import { addressIn, connect, PASSWORD_ENV, type Kind, type OpenCode } from "./drive";
 import { startModelServer, type ModelServer, type Playing } from "./model-server";
 import { launch, ProcessTracker } from "./processes";
@@ -47,41 +47,23 @@ export interface Check {
   ok: boolean;
   /** What was wrong. */
   detail?: string;
-  /** The task that fixes the fault this check met, when it had to fail. */
-  known?: string;
-}
-
-/**
- * What a check's problems mean. One that is marked must fail, and only in the
- * way its mark describes: when it passes, or fails in another way, the run
- * fails, so that no mark outlives its fault or hides another.
- */
-export function judge(name: string, problems: string[], known?: Known): Check {
-  const detail = problems.join("\n");
-  if (!known) return problems.length === 0 ? { name, ok: true } : { name, ok: false, detail };
-  if (problems.length === 0) return { name, ok: false, detail: `it passes, but is marked as failing until "${known.task}"; remove the mark in test/host` };
-  const other = problems.filter((problem) => !known.because.test(problem));
-  if (other.length > 0) return { name, ok: false, detail: `it fails in another way than its mark says:\n${other.join("\n")}` };
-  return { name, ok: true, detail, known: known.task };
 }
 
 /** Where each run of OpenCode's server has the plugin, which shell it runs commands in, and the settings folder in its home. */
 interface Server {
   shell: string;
   settings: string;
-  /** Set while OpenCode finds nothing after this install. */
-  known?: Known;
 }
-export const SERVERS: Record<Install, Server> = {
+const SERVERS: Record<Install, Server> = {
   project: { shell: "/bin/bash", settings: ".config" },
   global: { shell: "zsh", settings: ".config" },
-  elsewhere: { shell: "/bin/bash", settings: "my settings", known: { task: PLACE, because: /^OpenCode does not list the / } },
+  elsewhere: { shell: "/bin/bash", settings: "my settings" },
 };
 const INSTALLS = Object.keys(SERVERS) as Install[];
 const AFTER: Record<Install, string> = {
   project: "a project install",
   global: "a global install",
-  elsewhere: "a global install with another XDG_CONFIG_HOME",
+  elsewhere: "a global install with XDG_CONFIG_HOME set",
 };
 
 export const CHECKS = {
@@ -114,7 +96,7 @@ export interface Options {
 }
 
 /** In milliseconds. `version` is long because macOS checks a new program at its first start. */
-const LIMITS = { download: 300_000, version: 60_000, start: 60_000, case: 60_000, missing: 3000, server: 300_000, grace: 3000 };
+const LIMITS = { download: 300_000, version: 60_000, start: 60_000, case: 60_000, server: 300_000, grace: 3000 };
 
 interface Context {
   host: Host;
@@ -123,7 +105,7 @@ interface Context {
   installs: Install[];
   signal: AbortSignal;
   tracker: ProcessTracker;
-  report(name: string, problems: string[], more?: string, known?: Known): void;
+  report(name: string, problems: string[], more?: string): void;
 }
 
 /** Says which releases must be downloaded and how to have them ready, before anything is. */
@@ -242,9 +224,9 @@ async function serve(program: string, install: Install, folders: Folders, contex
   const outside = await startOutsideRecorder();
   const logFile = join(folders.root, "output.log");
   const left = new Set(checksOn(host, install));
-  const done = (name: string, problems: string[], known?: Known, more?: string) => {
+  const done = (name: string, problems: string[], more?: string) => {
     left.delete(name);
-    report(name, problems, more, known);
+    report(name, problems, more);
   };
   let failure: string | undefined;
   try {
@@ -273,12 +255,10 @@ async function serve(program: string, install: Install, folders: Folders, contex
       const opencode = connect(host, url);
       const project = join(folders.root, "list");
       prepareProject(project, "list");
-      // After an install that OpenCode does not find there is nothing to wait for.
-      const missing = await unlisted(opencode, project, server.known ? limits.missing : limits.case / 6, over);
-      done(CHECKS.lists(host, install), missing, server.known);
+      done(CHECKS.lists(host, install), await unlisted(opencode, project, limits.case / 6, over));
       for (const tested of casesOf(install).slice(0, context.casesEach)) {
         const { problems, playing } = await work(tested, opencode, model, prepareProject, folders, logFile, { ...context, signal: over });
-        done(CHECKS.works(host, tested), problems, undefined, playing && trace(playing));
+        done(CHECKS.works(host, tested), problems, playing && trace(playing));
       }
       if (model.unknown.length > 0) throw new Error(`requests that belong to no case: ${model.unknown.join("; ")}`);
     };
@@ -347,11 +327,12 @@ export async function main(options: Options = {}): Promise<boolean> {
       HOSTS.map(async (host, i) => {
         const dir = join(root, host);
         mkdirSync(dir);
-        const report = (name: string, problems: string[], more?: string, known?: Known) => {
-          const check = judge(name, problems, known);
-          checks.push(check);
-          const said = check.known ? [`to be fixed by: ${check.known}`, check.detail] : check.ok ? [] : [check.detail, ...(more ? ["", more] : [])];
-          print([`${check.known ? "known" : check.ok ? "pass " : "FAIL "}  ${name}`, ...said.join("\n").split("\n").filter((line, i) => i > 0 || line).map((line) => `        ${line}`)].join("\n"));
+        const report = (name: string, problems: string[], more?: string) => {
+          const detail = problems.join("\n");
+          const ok = problems.length === 0;
+          checks.push(ok ? { name, ok } : { name, ok, detail });
+          const said = ok ? [] : [detail, ...(more ? ["", more] : [])];
+          print([`${ok ? "pass " : "FAIL "}  ${name}`, ...said.join("\n").split("\n").filter((line, i) => i > 0 || line).map((line) => `        ${line}`)].join("\n"));
         };
         const context = { host, limits, casesEach: options.casesEach, installs: options.installs ?? INSTALLS, signal: AbortSignal.any([signal, stop.signal]), tracker: new ProcessTracker(dir, limits.grace), report };
         try {
@@ -368,9 +349,7 @@ export async function main(options: Options = {}): Promise<boolean> {
     removeSockets();
   }
   const passed = allPassed(checks);
-  const known = checks.filter((check) => check.known).length;
-  const waiting = known > 0 ? `; ${known} of them wait for a later task` : "";
-  print(`\n${passed ? `Both OpenCode versions behaved as expected in all ${checks.length} checks${waiting}` : "The host test FAILED"}, in ${Math.round((Date.now() - started) / 1000)} seconds.`);
+  print(`\n${passed ? `Both OpenCode versions behaved as expected in all ${checks.length} checks` : "The host test FAILED"}, in ${Math.round((Date.now() - started) / 1000)} seconds.`);
   return passed;
 }
 
