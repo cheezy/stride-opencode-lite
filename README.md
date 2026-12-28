@@ -17,7 +17,8 @@ hook file.
 >   its 5 agents), and no ported skill dispatches them.
 > - The two blocking hook triggers are **dormant on today's build** — they key on
 >   skills that ship as agents, so `before_task` and `after_task` do not fire.
-> - Nothing here has been exercised in a live OpenCode session.
+> - `bun run test:host` works this plugin in a real OpenCode 1 and OpenCode 2,
+>   and names the faults it still meets there.
 >
 > `AGENTS.md` carries the full Known gaps list, which is the authority. This
 > README will be expanded when the port is complete.
@@ -306,7 +307,9 @@ two plugins can tell **deliberate scope from oversight** without diffing them.
   on the activation of skills by those names, but the explorer and reviewer ship
   here as *agents* dispatched by `@mention`, and a mention emits no
   `tool.execute.*` event. So those two sections do not fire on this build.
-  `after_goal` is unaffected. This is the largest functional gap in the release.
+  `after_goal` does not depend on them, but in a real OpenCode it does not run
+  either until OpenCode loads the plugin, which neither version does yet. This is
+  the largest functional gap in the release.
 - **No `hooks/` directory.** stride-lite executes sections from a shell script
   driven by Claude Code's `hooks.json`. That mechanism has no OpenCode
   equivalent, so the logic was rewritten in `src/` against the plugin API. A
@@ -322,9 +325,10 @@ stayed silent about it would invite the opposite assumption in either direction.
 Its one dependency is external: it dispatches a security-review plugin, and it
 skips cleanly, by design, when that plugin is not installed.
 
-**Nothing here has been exercised in a live OpenCode session.** The full list of
-what that leaves unverified is in the Known gaps section of
-[AGENTS.md](AGENTS.md), which is the authority.
+**No real model has worked this plugin in a test.**
+[The host test](#test-in-the-real-opencode-programs) runs it inside OpenCode
+with a scripted one. The full list of what is unverified is in the Known gaps
+section of [AGENTS.md](AGENTS.md), which is the authority.
 
 ## Requirements
 
@@ -340,7 +344,45 @@ what that leaves unverified is in the Known gaps section of
 bun install
 bun test          # the suite, including test/smoke.sh and the installer tests
 bun run typecheck # tsc --noEmit
+bun run test:host # this plugin in OpenCode 1 and OpenCode 2; see below
 ```
+
+### Test in the real OpenCode programs
+
+`bun test` calls the plugin's code and reads its files. It cannot show that
+OpenCode finds those files, loads the plugin or lets its agents do their work.
+`bun run test:host` can. It installs the plugin with `install.sh` into temporary
+projects and home folders, starts OpenCode 1.19.6 and OpenCode 2.6.7, and works
+the commands and a made-up goal with a scripted model on 127.0.0.1. It takes
+about 40 seconds once the downloads are there, and it is not part of `bun test`.
+
+- **It needs** Bun, git, curl, bash, zsh and ps, with unzip and lsof on macOS or
+  tar on Linux.
+- **It downloads** the two releases, about 180 MB, from OpenCode's GitHub
+  releases into a temporary folder, and checks each against a checksum in
+  `test/host/setup.ts` before it unpacks it. To keep them, save each file as
+  `<folder>/<version>/<file name>` and name the folder; the test then downloads
+  nothing. The test prints the addresses and the names.
+
+  ```bash
+  OPENCODE_RELEASES_DIR=~/opencode-releases bun run test:host
+  ```
+
+- **It keeps to itself.** OpenCode gets a home, settings and an environment of
+  its own, so it uses no account and none of your settings. This plugin calls no
+  server, so the test needs no Stride board and no token. The test stops what it
+  started and removes its folders. While OpenCode's servers run, the test fails
+  when a program tries to reach an address outside this machine through the proxy
+  that OpenCode's environment names. While the test unpacks OpenCode and asks it
+  for its version, such a call is only refused.
+- **A line that starts with `known`** is a fault that a later change will mend.
+  The line under it names that change. The test expects exactly that fault.
+  When the case passes, the run fails until its mark is removed in
+  `test/host/cases.ts` or `test/host/run.ts`. When it fails in another way, the
+  run fails until that other fault is mended.
+- **It does not cover** what a real model writes, an install with `install.ps1`,
+  a plugin entry that names this GitHub repository, other OpenCode versions, or
+  a call to the outside by a program that ignores the proxy settings.
 
 ## Related
 

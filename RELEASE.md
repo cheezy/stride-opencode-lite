@@ -63,7 +63,12 @@ heading.
    ```bash
    bun test
    bun run typecheck
+   bun run test:host
    ```
+
+   The last one works the plugin in the real OpenCode programs and downloads
+   them unless `OPENCODE_RELEASES_DIR` names a folder that has them (see
+   [README.md](README.md#test-in-the-real-opencode-programs)).
 
 2. In one commit on `main`: rename `## [Unreleased]` to
    `## [X.Y.Z] - YYYY-MM-DD` in `CHANGELOG.md` and set `"version"` in

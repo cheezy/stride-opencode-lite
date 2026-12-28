@@ -1,5 +1,6 @@
 ---
-description: Turn a free-text prompt plus an optional requirements directory into a single written task markdown file at `<output-dir>/tasks/<slug>.md`, rendered with the same per-task template the create-goal flow uses. Never POSTs to any API. Usage: `<prompt> [--requirements-dir <path>] [--output-dir <path>]`, defaulting `--requirements-dir` to `docs/requirements` and `--output-dir` to `docs/implementation/PENDING`.
+description: >-
+  Turn a free-text prompt plus an optional requirements directory into a single written task markdown file at `<output-dir>/tasks/<slug>.md`, rendered with the same per-task template the create-goal flow uses. Never POSTs to any API. Usage: `<prompt> [--requirements-dir <path>] [--output-dir <path>]`, defaulting `--requirements-dir` to `docs/requirements` and `--output-dir` to `docs/implementation/PENDING`.
 ---
 
 # create-task

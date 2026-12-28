@@ -1,5 +1,6 @@
 ---
-description: Turn a free-text prompt plus an optional requirements directory into a written goal directory at `<output-dir>/<slug>/` containing one `goal.md` and one `taskN.md` per child task — readable markdown mirroring the Stride goal/task field contracts. Never POSTs to any API. Usage: `<prompt> [--requirements-dir <path>] [--output-dir <path>]`, defaulting `--requirements-dir` to `docs/requirements` and `--output-dir` to `docs/implementation/PENDING`.
+description: >-
+  Turn a free-text prompt plus an optional requirements directory into a written goal directory at `<output-dir>/<slug>/` containing one `goal.md` and one `taskN.md` per child task — readable markdown mirroring the Stride goal/task field contracts. Never POSTs to any API. Usage: `<prompt> [--requirements-dir <path>] [--output-dir <path>]`, defaulting `--requirements-dir` to `docs/requirements` and `--output-dir` to `docs/implementation/PENDING`.
 ---
 
 # create-goal

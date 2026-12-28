@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added — a test in the real OpenCode programs (W3402)
+
+`bun run test:host` installs this plugin with `install.sh` and works it in
+OpenCode 1.19.6 and OpenCode 2.6.7 with a scripted model. It checks what
+OpenCode lists after an install, whether it loads the plugin, which sections of
+`.stride_lite.md` run while a goal is worked, and what each command sends. A
+fault that a later change will mend is a case that must fail, with that change's
+name. The README says what the test needs, downloads and does not cover.
+
+### Fixed — the workflow skill could not be used in OpenCode 1 (W3402)
+
+The `description` of `stride-opencode-lite-workflow` was not valid YAML, because
+it held a colon followed by a space without quotes. OpenCode 1.19.6 listed the
+skill and then refused to load it. The headers of the three commands had the
+same fault, and OpenCode 1.19.6 sent them to the model with the command's text.
+All four are now valid, and `test/frontmatter.test.ts` checks every shipped
+header.
+
 ## [0.4.0] - 2026-12-23
 
 ### Added — `parent_goal`: add a task to a goal already in Stride (W3321, a port of stride W3313)

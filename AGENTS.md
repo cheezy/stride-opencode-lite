@@ -104,16 +104,15 @@ equality alone. A near-miss test pins that foreign namespaces route to nothing.
   for the user's commands. The executor here takes no `env` option, so those
   variables are absent. Commands that reference them see empty values rather
   than failing.
-- **The two manual tests are owed.** The task asks for exploration against a
-  real OpenCode session: whether each section fires at the moment the workflow
-  says it does, and whether ordinary unrelated tool use trips a hook. Neither was
-  performed, because no live OpenCode session was available. The near-miss suite
-  is a genuine automated stand-in for the second — it pins that reads, bash
+- **The sections do not run at their moments in a real OpenCode yet.**
+  `bun run test:host` works a goal with one task in both versions and notes which
+  section ran when. Its cases for the plugin's loading and for the order of the
+  sections are marked as failing: neither version loads the plugin's default
+  export, and no trigger matches the start of an agent. Whether ordinary
+  unrelated tool use trips a hook has not been explored in a real session. The
+  near-miss suite is an automated stand-in for that: it pins that reads, bash
   writes, wrong basenames, wrong skill names, foreign namespaces and
-  wrong-phase events all route to nothing — but **nothing stands in for the
-  first**, which needs a real session to confirm the chosen triggers actually
-  fire when the workflow reaches those points. That is the check most likely to
-  invalidate the trigger design, and it remains outstanding.
+  wrong-phase events all route to nothing.
 - **The advisory handler's `catch` is unreachable today** and is deliberately
   not covered by a test rather than covered by a fabricated one. It is kept as
   defence for the never-blocks contract should the parser or executor ever gain
@@ -229,6 +228,7 @@ byte-identity promise the fixtures pin. `Copy-Item` only, verified with
 | `commands/` | Command definitions |
 | `fixtures/` | The vendored stride-lite parity corpus — see the byte-identity rule |
 | `test/` | Scaffold, packaging, smoke and installer tests (module tests are co-located in `src/`) |
+| `test/host/` | The test in the real OpenCode programs, run with `bun run test:host`, and the unit tests of its runner |
 | `install.sh` / `install.ps1` | Step 2 of the install: copy the artifacts to OpenCode's discovery paths |
 
 ## The `lib/` convention
@@ -409,7 +409,8 @@ same order, derived from the template at check time rather than hardcoded.
 **What this proves:** the artifacts and the templates are the same bytes across
 ports, and each shipped artifact is a valid rendering of the template beside it.
 **What it does not prove:** that these skills, driven by a live model, emit these
-exact bytes. Only a live OpenCode run can establish that; it is on Known gaps.
+exact bytes. Only a run with a real model can establish that; it is on Known
+gaps.
 
 **FAIL vs SKIP.** Every promise has an offline form that always runs; the live
 cross-check against stride-lite is strictly redundant confirmation, and only
@@ -475,13 +476,15 @@ command. Both stages have negative controls, in-script and in the wrapper.
 
 ### Known gaps
 
-- **The manual test is owed.** No live OpenCode session was available, so nothing
-  here establishes that these skills load, that the activation descriptions route
-  the intended prompts, or that create-goal and create-task do not collide.
+- **The manual test is owed.** `bun run test:host` shows that both OpenCode
+  versions list these skills and give three of the four (all but init) to a
+  scripted model that asks for them by name. Nothing here establishes that the
+  activation descriptions route the intended prompts, or that create-goal and
+  create-task do not collide: that needs a real model.
 - **The byte-identity promise is unconfirmed against a live run.** The checks
   establish that the templates and artifacts are the same bytes across ports, not
-  that these skills, driven by a model, emit those bytes. That needs a real
-  create-goal run, and no OpenCode session exists to make one.
+  that these skills, driven by a model, emit those bytes. That needs a
+  create-goal run with a real model.
 - **The bidirectional interoperability test has not been run.** Driving a goal
   directory created by stride-lite through this port's workflow, and one created
   here through stride-lite's, is what would show the promise holds in practice.
@@ -508,7 +511,8 @@ command. Both stages have negative controls, in-script and in the wrapper.
   `stride-opencode-lite-task-explorer` / `-task-reviewer`. This port ships the
   explorer and reviewer as **agents**, dispatched by `@mention` — and a mention
   emits no `tool.execute.*` event, so those two sections never fire and the Step 3
-  and Step 6 dispatches run unhooked. `after_goal` is unaffected. Two thin
+  and Step 6 dispatches run unhooked. `after_goal` does not depend on them, but it
+  does not run in a real OpenCode either until OpenCode loads the plugin. Two thin
   activation skills, or a marker-gated trigger in `src/index.ts`, would close it;
   the workflow-port task deliberately shipped neither rather than widen into the
   wiring's contract. The workflow skill states the dormancy in its own hook
