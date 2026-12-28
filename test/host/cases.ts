@@ -28,7 +28,6 @@ export interface Known {
   /** What every problem of the case looks like while the fault is there. */
   because: RegExp;
 }
-const STARTS = "Say how the Lite skills start their agents in OpenCode 1 and OpenCode 2";
 const HELPERS = "Make the Lite creation helpers work in zsh, stop on bad input and need no yq";
 const WARNING = "Warn that OpenCode runs shell marks inside a Lite command's arguments";
 export const PLACE = "Install stride-opencode-lite where OpenCode looks for it and add only the files it uses";
@@ -110,6 +109,24 @@ function* skill(name: string): Generator<Action, string, string> {
   return result;
 }
 
+/** The file with the full text that OpenCode names when it cut an answer. */
+const CUT = /full output saved to:? ([^\s\]]+)/i;
+/** The workflow skill's whole text, read as it says itself: OpenCode shows only a part of it at once. */
+function* workflow(): Generator<Action, string, string> {
+  const shown = yield* skill(WORKFLOW);
+  const file = CUT.exec(shown)?.[1];
+  if (!file) return shown;
+  const lines: string[] = [];
+  for (let offset: number | undefined = 1; offset; ) {
+    const part: string = yield { do: "read", path: file, offset };
+    const numbered = [...part.matchAll(/^(\d+): ?(.*)$/gm)];
+    if (Number(numbered[0]?.[1]) !== offset) throw new Error(`line ${offset} of the workflow's text did not come: ${part.slice(0, 300)}`);
+    lines.push(...numbered.map(([, , line]) => line));
+    offset = Number(/ offset[=:] ?(\d+)/.exec(part.slice(-200))?.[1]) || undefined;
+  }
+  return lines.join("\n");
+}
+
 /** Marks the project as one whose sections may run, with the workflow's own command. */
 function* arm(project: string): Generator<Action, void, string> {
   const result = yield { do: "shell", command: blockWith(yield* skill(WORKFLOW), "mkdir -p .stride-opencode-lite") };
@@ -120,16 +137,18 @@ const DONE = "\n## Completion Summary\n\nThe host test worked it.\n";
 const finishGoal = (project: string) => writes(join(project, "goal/goal.md"), GOAL + DONE);
 
 const ANSWER = "the agent came to its end";
-const answers: AgentPlay = {
+const answersWith = (text: string): AgentPlay => ({
   *script() {
-    return ANSWER;
+    return text;
   },
-};
+});
+const answers = answersWith(ANSWER);
 
-/** Starts an agent and goes on when its answer has come. */
-function* dispatch(name: string, key: string, more = "", task = "goal/task1.md"): Generator<Action, void, string> {
+/** Starts an agent, goes on when its answer has come, and gives it. */
+function* dispatch(name: string, key: string, more = "", task = "goal/task1.md"): Generator<Action, string, string> {
   const result = yield { do: "agent", name, prompt: `${agentMark(name, key)}\n\n${task}${more}` };
   if (!result.includes(ANSWER)) throw new Error(`the answer of ${name} did not come: ${result.slice(0, 500)}`);
+  return result;
 }
 
 // --- What must be true afterwards ---
@@ -570,7 +589,7 @@ const range: Case = {
       },
     },
     *main() {
-      const block = blockWith(yield* skill(WORKFLOW), "diff_file=");
+      const block = blockWith(yield* workflow(), "diff_file=");
       const start = (yield { do: "shell", command: "git rev-parse HEAD" }).match(/\b[0-9a-f]{40}\b/)?.[0] ?? "";
       yield* writes(join(project, "range.txt"), `${COMMITTED}\n`);
       yield { do: "shell", command: "git add range.txt && git -c user.name=Test -c user.email=test@example.invalid commit -qm task" };
@@ -743,7 +762,205 @@ const starts: Case = {
   }),
   check: ({ host, playing: { steps } }) =>
     steps.flatMap(({ action, result }) => (action.do !== "skill" || saysHowToStart(host, result) ? [] : [`${action.name} does not name the tool that starts an agent`])),
-  known: () => ({ task: STARTS, because: /^stride-opencode-lite-\S+ does not name the tool that starts an agent$/ }),
+};
+
+const DECOMPOSED = `kind: goal
+decomposition_notes: "made up"
+goal:
+  title: "Add news"
+  tasks:
+    - title: "Store the news"
+    - title: "Show the news"
+`;
+/** Names a secret file as the skill tells the model to write an \`@\` in a prompt. */
+const NAMES_A_FILE = "The key is in `@`.env and in `@`config/.env.production.";
+
+const creates: Case = {
+  name: "in both versions /create-goal with a scripted decomposer writes goal.md and its task files",
+  key: "hk-decomposes",
+  typed: { command: "create-goal", args: "Add news hk-decomposes" },
+  play: ({ host, project }) => ({
+    agents: { [DECOMPOSER]: { ...answersWith(`\`\`\`yaml\n${DECOMPOSED}\`\`\`\n${ANSWER}`), holds: ({ waits }) => host === "V2" && waits === 0 } },
+    *main() {
+      yield* skill(CREATE_GOAL);
+      const answer = yield* dispatch(DECOMPOSER, "hk-decomposes", `\n\nrequirements_text:\n${NAMES_A_FILE}\n\nmode: goal`, "prompt: Add news");
+      const blocks = [...answer.matchAll(/^```yaml\n([\s\S]*?)^```$/gm)];
+      if (blocks.length !== 1) throw new Error(`the answer holds ${blocks.length} yaml blocks, not 1`);
+      const { goal } = Bun.YAML.parse(blocks[0][1]) as { goal: { title: string; tasks: { title: string }[] } };
+      yield* writes(join(project, CREATED, "goal.md"), `# ${goal.title}\n`);
+      for (const [i, { title }] of goal.tasks.entries()) yield* writes(join(project, CREATED, `task${i + 1}.md`), `# ${title}\n`);
+      return "finished";
+    },
+  }),
+  check: ({ host, project, playing: { agents, steps } }) => [
+    ...differs("the files", ["# Add news\n", "# Store the news\n", "# Show the news\n"], ["goal.md", "task1.md", "task2.md"].map((name) => readFileSync(join(project, CREATED, name), "utf8"))),
+    ...firstReplies(host, steps, "```yaml"),
+    ...(agents[0].prompt.includes(NAMES_A_FILE) ? [] : ["the requirements did not reach the agent as they were written"]),
+    ...(agents[0].prompt.includes(SECRET) ? ["OpenCode attached a file that the requirements name"] : []),
+  ],
+};
+const CREATED = "docs/implementation/PENDING/add-news";
+
+/** The first reply of each agent's call: only OpenCode 2 has one, and it holds no `answer`. */
+const firstReplies = (host: Host, steps: Playing["steps"], answer: string) =>
+  steps
+    .filter(({ action }) => action.do === "agent")
+    .flatMap(({ first }) => [...differs("that the answer came in a later message", host === "V2", first !== undefined), ...(first?.includes(answer) ? ["the first reply already held the answer"] : [])]);
+
+const REPORT = "\n## Exploration Report\n\nThe host test explored it.\n";
+const inOrder: Case = {
+  name: "in OpenCode 2 the reviewer starts only after the explorer's result has arrived",
+  key: "hk-order",
+  typed: message("hk-order"),
+  play: ({ host, project }) => ({
+    agents: {
+      [EXPLORER]: {
+        *script() {
+          yield* writes(join(project, "goal/task1.md"), TASK + REPORT);
+          return ANSWER;
+        },
+        holds: ({ waits }) => host === "V2" && waits === 0,
+      },
+      [REVIEWER]: answers,
+    },
+    *main() {
+      yield* arm(project);
+      yield* dispatch(EXPLORER, "hk-order");
+      if (!readFileSync(join(project, "goal/task1.md"), "utf8").includes(REPORT)) throw new Error("the result came before the explorer's report");
+      yield* dispatch(REVIEWER, "hk-order");
+      return "finished";
+    },
+  }),
+  check: ({ host, playing: { agents, flow, steps } }) => [
+    ...differs("what ran", ["before_task", started(EXPLORER), "after_task", started(REVIEWER)], flow),
+    ...differs("how many agents had ended when each started", [0, 1], agents.map(({ after }) => after)),
+    ...firstReplies(host, steps, ANSWER),
+  ],
+};
+
+/** Why the pretend model refuses the agent that a case lets fail. */
+const MODEL_ERROR = "host-test-model-error";
+const breaks: Case = {
+  name: "an agent that ends with an error stops the step with a clear message",
+  key: "hk-breaks",
+  typed: message("hk-breaks"),
+  play: ({ project }) => ({
+    agents: { [EXPLORER]: { ...answers, fails: MODEL_ERROR }, [REVIEWER]: answers },
+    *main() {
+      yield* arm(project);
+      const result = yield { do: "agent", name: EXPLORER, prompt: `${agentMark(EXPLORER, "hk-breaks")}\n\ngoal/task1.md` };
+      if (result.includes(ANSWER)) throw new Error("the agent answered");
+      yield { do: "shell", command: blockWith(yield* skill(WORKFLOW), "rm -f .stride-opencode-lite/.orchestrator_active .stride-opencode-lite/review.diff") };
+      return "finished";
+    },
+  }),
+  check: ({ host, project, playing: { agents, flow, steps } }) => {
+    const result = steps.find(({ action }) => action.do === "agent")?.result ?? "";
+    return [
+      ...differs("what ran", ["before_task", started(EXPLORER)], flow),
+      ...differs("the agents that worked", [EXPLORER], agents.map(({ name }) => name)),
+      // What the workflow calls an agent that gives no answer.
+      ...(host === "V2" && !/<background-result [^>]*state="error"/.test(result) ? [`the result does not have state="error": ${result.slice(0, 300)}`] : []),
+      ...(result.includes(MODEL_ERROR) ? [] : [`the result does not name the error: ${result.slice(0, 300)}`]),
+      ...(existsSync(join(project, ".stride-opencode-lite/.orchestrator_active")) ? ["the marker is still there"] : []),
+    ];
+  },
+};
+
+/** Made-up stand-ins for the two extra plugins, under the names that OpenCode lists the real ones by. */
+const EXPLORING = { agent: "explorer", files: ["agents/explorer.md", "agents/charter-generator.md"], beside: "charter-generator" };
+const SECURING = { agent: "security-reviewer", files: ["agents/security-reviewer.md", "skills/security-review-essentials/SKILL.md"], beside: "security-review-essentials" };
+const installExtra = (project: string, { files }: typeof EXPLORING) => {
+  for (const file of files) {
+    const name = file.startsWith("skills/") ? basename(dirname(file)) : basename(file, ".md");
+    write(join(project, ".opencode", file), `---\n${file.startsWith("skills/") ? `name: ${name}\n` : "mode: subagent\n"}description: A made-up ${name}\n---\n\nYou are made up.\n`);
+  }
+};
+/** True when a text has this name as a whole word, so not as the end of a longer one. */
+export const names = (text: string, name: string) => new RegExp(`(?<![\\w-])${name}(?![\\w-])`).test(text);
+
+/** The workflow's two optional steps, each worked when the lists that OpenCode gives the model hold its plugin's two names. */
+const extras = (key: string, name: string, installed: (typeof EXPLORING)[]): Case => ({
+  name,
+  key,
+  typed: message(key),
+  play({ project }) {
+    for (const extra of installed) installExtra(project, extra);
+    return {
+      agents: {
+        [REVIEWER]: answers,
+        explorer: {
+          *script(prompt) {
+            // The two lines that the real one needs before it runs a probe.
+            for (const needed of ["AUTHORIZED_NON_PRODUCTION: yes", "ALLOWED_HOSTS: none"]) {
+              if (prompt.split("\n").filter((line) => line === needed).length !== 1) throw new Error(`the prompt does not hold one line ${needed}`);
+            }
+            return ANSWER;
+          },
+        },
+        "security-reviewer": {
+          *script(prompt) {
+            const file = prompt.match(/^diff_file=(.+)$/m)?.[1];
+            if (!file) throw new Error("the prompt names no diff_file");
+            const seen = yield { do: "read", path: join(project, file) };
+            if (!seen.includes("+a check from Step 6b")) throw new Error(`the file does not show the last change: ${seen.slice(0, 500)}`);
+            return ANSWER;
+          },
+        },
+      },
+      *main(_received, told) {
+        const text = yield* workflow();
+        /** A line that the workflow says a prompt must hold. */
+        const line = (words: string) => {
+          if (!text.includes(`\`${words}`)) throw new Error(`the workflow does not say to write ${words}`);
+          return words;
+        };
+        const block = blockWith(text, "diff_file=");
+        const start = (yield { do: "shell", command: "git rev-parse HEAD" }).match(/\b[0-9a-f]{40}\b/)?.[0] ?? "";
+        const changes = function* (): Generator<Action, string, string> {
+          const written = (yield { do: "shell", command: block.replace("<commit>", start) }).match(/^diff_file=.+$/m)?.[0];
+          if (!written) throw new Error("the workflow's block wrote no file");
+          return written;
+        };
+        const remove = { do: "shell", command: "rm -f .stride-opencode-lite/review.diff" } as const;
+        const listed = ({ agent, beside }: typeof EXPLORING) => names(told, agent) && names(told, beside);
+        yield* writes(join(project, "readme.txt"), "one\ntwo\n");
+        yield* dispatch(REVIEWER, key, `\n${yield* changes()}`);
+        yield remove;
+        if (listed(EXPLORING)) yield* dispatch("explorer", key, `\n${line("AUTHORIZED_NON_PRODUCTION: yes")}\n${line("ALLOWED_HOSTS: ")}none`, "CHARTER: a made-up one");
+        yield* writes(join(project, "readme.txt"), "one\ntwo\na check from Step 6b\n");
+        if (listed(SECURING)) {
+          yield* dispatch("security-reviewer", key, `\n${yield* changes()}`, line("/security-review invocation, mode: considerations"));
+          yield remove;
+        }
+        return "finished";
+      },
+    };
+  },
+  check: ({ project, playing: { agents } }) => [
+    ...differs("the agents that worked", [REVIEWER, ...installed.map(({ agent }) => agent)], agents.map(({ name }) => name)),
+    ...differs("how many agents had ended when each started", agents.map((_, i) => i), agents.map(({ after }) => after)),
+    ...(existsSync(join(project, ".stride-opencode-lite/review.diff")) ? ["the file with the changes is still there"] : []),
+  ],
+});
+
+const whole: Case = {
+  name: "the workflow skill's whole text can be read as it says itself",
+  key: "hk-whole",
+  typed: message("hk-whole"),
+  play: () => ({
+    *main() {
+      const text = yield* workflow();
+      const own = withoutFrontmatter(inRepo(`skills/${WORKFLOW}/SKILL.md`));
+      if (!text.includes(own)) throw new Error(`the text is not the skill's: ${firstDifference(own, text)}`);
+      return "finished";
+    },
+  }),
+  // The instruction itself must be in what OpenCode shows at first, and so must the way to start an agent.
+  check: ({ host, playing: { steps } }) => [
+    ...(steps[0].result.includes("## Read this whole text before you start") ? [] : ["the part that OpenCode shows does not say to read the rest"]),
+    ...(saysHowToStart(host, steps[0].result) ? [] : ["the part that OpenCode shows does not say how to start an agent"]),
+  ],
 };
 
 const helpers: Case = {
@@ -787,7 +1004,11 @@ export type Install = "project" | "global" | "elsewhere";
 
 /** The cases worked after an install, in this order. */
 export const casesOf = (install: Install): Case[] =>
-  ({ project: [...COMMANDS, mark, waiting, loads, unfinished, checked, goal, stopped("before_task", EXPLORER), stopped("after_task", REVIEWER), goalFails, patched, reviews, refusals, range, limits, hookFileKept, tools, beside("hk-beside", "for all projects"), ownInit, initWrites, starts], global: [twice, beside("hk-within", "in the project"), helpers], elsewhere: [absent] })[install];
+  ({ project: [...COMMANDS, mark, waiting, loads, unfinished, checked, goal, stopped("before_task", EXPLORER), stopped("after_task", REVIEWER), goalFails, patched, reviews, refusals, range, limits, hookFileKept, tools, beside("hk-beside", "for all projects"), ownInit, initWrites, starts, whole, creates, inOrder, breaks,
+    extras("hk-both", "with the exploratory testing and security review plugins installed, both versions start their agents from the workflow", [EXPLORING, SECURING]),
+    extras("hk-secures", "with only the security review plugin installed, the workflow starts its agent and skips the exploratory step", [SECURING]),
+    extras("hk-explores", "with only the exploratory testing plugin installed, the workflow starts its agent and skips the security step", [EXPLORING]),
+  ], global: [twice, beside("hk-within", "in the project"), helpers], elsewhere: [absent] })[install];
 
 /** What is wrong with a case: with its script, with a prompt it met, and what its own check finds. */
 export const problemsOf = (tested: Case, left: Left): string[] => {

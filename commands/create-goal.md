@@ -36,7 +36,7 @@ The skill walks every flow step documented in `skills/stride-opencode-lite-creat
 
 1. `lib/parse_args` — extract the prompt and both flags
 2. `lib/load_requirements_dir` — read the requirements directory, non-fatal when missing
-3. Dispatch `@stride-opencode-lite-create-decomposer` in `mode=goal`
+3. Start the agent `stride-opencode-lite-create-decomposer` with a tool call, in `mode=goal`
 4. `lib/slugify` — normalise the goal title
 5. `lib/resolve_output_path` with `kind=dir` — produce a unique `<output-dir>/<slug>/`
 6. Render and write the `goal.md`

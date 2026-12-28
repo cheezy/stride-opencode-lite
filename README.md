@@ -200,14 +200,20 @@ command, or from a prompt that matches the skill's description.
 
 ## Agents
 
-The model starts them with a tool call: `task` in OpenCode 1, `subagent` in
-OpenCode 2.
+The model starts an agent with a tool call: `task` with the agent's name in
+`subagent_type` in OpenCode 1, `subagent` with the name in `agent` in OpenCode 2.
+A mention, `@` and the agent's name, is what a person types in a prompt; in the
+model's own text it starts nothing.
+
+In OpenCode 2 an agent works in the background. The model says which agent is
+working and ends its turn, and goes on when OpenCode brings the agent's result. You
+need to do nothing in between.
 
 | Agent | Role | Tool grants |
 |---|---|---|
-| `@stride-opencode-lite-create-decomposer` | Turns a prompt plus requirements into the goal/task structure | None: it works only from what it is given |
-| `@stride-opencode-lite-task-explorer` | Reads the codebase before a task is implemented | read, grep, glob; edit and write for markdown files only; **no shell** |
-| `@stride-opencode-lite-task-reviewer` | Reviews a finished task against its own acceptance criteria | The same, and with the plugin loaded two git commands: `git --no-optional-locks -c core.fsmonitor=false -c diff.autoRefreshIndex=false diff --no-ext-diff --no-textconv --submodule=short HEAD` and `git --no-optional-locks -c core.fsmonitor=false status --short` |
+| `stride-opencode-lite-create-decomposer` | Turns a prompt plus requirements into the goal/task structure | None: it works only from what it is given |
+| `stride-opencode-lite-task-explorer` | Reads the codebase before a task is implemented | read, grep, glob; edit and write for markdown files only; **no shell** |
+| `stride-opencode-lite-task-reviewer` | Reviews a finished task against its own acceptance criteria | The same, and with the plugin loaded two git commands: `git --no-optional-locks -c core.fsmonitor=false -c diff.autoRefreshIndex=false diff --no-ext-diff --no-textconv --submodule=short HEAD` and `git --no-optional-locks -c core.fsmonitor=false status --short` |
 
 **Starting the explorer or the reviewer runs a hook section** while the workflow is
 driving a goal: see [Hook triggers](#hook-triggers). What you type as `@name`
@@ -508,7 +514,7 @@ OpenCode finds those files, loads the plugin or lets its agents do their work.
 `bun run test:host` can. It installs the plugin with `install.sh` into temporary
 projects and home folders, starts OpenCode 1.19.6 and OpenCode 2.6.7, and works
 the commands and a made-up goal with a scripted model on 127.0.0.1. It takes
-about 50 seconds once the downloads are there, and it is not part of `bun test`.
+about 100 seconds once the downloads are there, and it is not part of `bun test`.
 
 - **It needs** Bun, git, curl, bash, zsh and ps, with unzip and lsof on macOS or
   tar on Linux.

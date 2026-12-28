@@ -511,12 +511,10 @@ fi
 # --- No host artifacts (negative; precondition is the file itself) -------
 if [ -s "$WORKFLOW" ]; then
   artifacts=""
-  # In the two trigger rows subagent_type is the argument's name in OpenCode 1.
-  grep -Fv '| `tool.execute.before` | tool `task` with `subagent_type`' "$WORKFLOW" >"$WORK/wf_no_rows.txt"
-  for tok in 'hooks.json' 'PreToolUse' 'PostToolUse' 'subagent_type' 'Claude Code' \
+  for tok in 'hooks.json' 'PreToolUse' 'PostToolUse' 'Claude Code' \
              'CLAUDE_PROJECT_DIR' '/stride-lite:' 'HOOK_NAME' 'TASK_FILE' 'TASK_NUMBER' \
              'TASK_TITLE' 'GOAL_DIR' 'GOAL_FILE' 'GOAL_SLUG' 'GOAL_TITLE' 'AGENT_NAME'; do
-    grep -Fq "$tok" "$WORK/wf_no_rows.txt" && artifacts="$artifacts $tok"
+    grep -Fq "$tok" "$WORKFLOW" && artifacts="$artifacts $tok"
   done
   if [ -z "$artifacts" ]; then
     ok "workflow: no OpenCode-foreign host artifacts"
@@ -1190,7 +1188,7 @@ cp "$COMMANDS_DIR"/*.md "$CTRL/"
 sed -i.bak 's/Activate the `stride-opencode-lite-init` skill/Activate the `stride-opencode-lite-no-such-skill` skill/' "$CTRL/stride-lite-init.md"
 sed -i.bak 's/^| `--output-dir` | `docs\/implementation\/PENDING` |/| `--output-dir` | `docs\/elsewhere` |/' "$CTRL/create-task.md"
 rm -f "$CTRL"/*.bak
-sed -i.bak '/^3\. Dispatch `@stride-opencode-lite-create-decomposer`/d' "$CTRL/create-goal.md"
+sed -i.bak '/^3\. Start the agent `stride-opencode-lite-create-decomposer`/d' "$CTRL/create-goal.md"
 rm -f "$CTRL"/*.bak
 ctrl_skill=0
 ctrl_default=0

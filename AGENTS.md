@@ -122,17 +122,17 @@ that does not exist here.
 
 | Skill reference | OpenCode tool |
 |---|---|
-| `Read` | `read` |
-| `Grep` | `grep` |
-| `Glob` | `glob` |
-| `Bash` | `bash` |
-| `Edit` | `edit` |
-| `Write` | `write` |
-| `Agent` | `task` in OpenCode 1, `subagent` in OpenCode 2; `@agent-name` in text |
+| `Read` | `read` in both |
+| `Grep` | `grep` in both |
+| `Glob` | `glob` in both |
+| `Bash` | `bash` in OpenCode 1, `shell` in OpenCode 2 |
+| `Edit` | `edit` in both; some models get `apply_patch` in OpenCode 1 and `patch` in OpenCode 2 instead |
+| `Write` | `write` in both; some models get `apply_patch` in OpenCode 1 and `patch` in OpenCode 2 instead |
+| `Agent` | `task` with `subagent_type` in OpenCode 1, `subagent` with `agent` in OpenCode 2 |
 
 **The last row is load-bearing.** The hook layer sees the tool call, and the two
-blocking sections run on it. The skills still write `@agent-name` in their text,
-which is not a tool call by itself: the model has to make one.
+blocking sections run on it. A skill names the tool and the field of both versions
+where it starts an agent, and never tells the model to write an `@` name.
 
 ## Installation and the installers
 
@@ -242,11 +242,11 @@ requirements directory and `docs/implementation/PENDING` for the output base.
 
 ## Agents
 
-| File | Mention | Mode | Temp | Tool grants | Purpose |
+| File | Name | Mode | Temp | Tool grants | Purpose |
 |---|---|---|---|---|---|
-| `agents/stride-opencode-lite-create-decomposer.md` | `@stride-opencode-lite-create-decomposer` | subagent | 0.3 | *none* | Turns a prompt plus requirements text into a structured decomposition, inline only |
-| `agents/stride-opencode-lite-task-explorer.md` | `@stride-opencode-lite-task-explorer` | subagent | 0.2 | read, grep, glob, edit, write | Enriches a task file with codebase context, writing an `## Exploration Report` into it |
-| `agents/stride-opencode-lite-task-reviewer.md` | `@stride-opencode-lite-task-reviewer` | subagent | 0.2 | read, grep, glob, edit, write, and two git commands from the plugin | Reviews a task's changes against a task file, writing a `## Review Report` into it |
+| `agents/stride-opencode-lite-create-decomposer.md` | `stride-opencode-lite-create-decomposer` | subagent | 0.3 | *none* | Turns a prompt plus requirements text into a structured decomposition, inline only |
+| `agents/stride-opencode-lite-task-explorer.md` | `stride-opencode-lite-task-explorer` | subagent | 0.2 | read, grep, glob, edit, write | Enriches a task file with codebase context, writing an `## Exploration Report` into it |
+| `agents/stride-opencode-lite-task-reviewer.md` | `stride-opencode-lite-task-reviewer` | subagent | 0.2 | read, grep, glob, edit, write, and two git commands from the plugin | Reviews a task's changes against a task file, writing a `## Review Report` into it |
 
 ### Names
 
@@ -257,11 +257,25 @@ The command `stride-lite-init` has its name because `init` replaced OpenCode's o
 `/init`. `test/names.test.ts` holds the names that are taken. The installers name
 the files that earlier versions left under the old names, and delete none.
 
-### `@mention` dispatch
+### How an agent is started
 
-Agents are invoked by `@mention`, using the filename stem, such as
-`@stride-opencode-lite-task-explorer`. The full OpenCode plugin documents the same
-convention for OpenCode 1.
+An agent's name is its file's name without `.md`, with no plugin name before it. A
+model starts one with a tool call: `task` with `subagent_type` in OpenCode 1,
+`subagent` with `agent` in OpenCode 2. A mention, such as
+`@stride-opencode-lite-task-explorer`, is what a person types; in a model's own text
+it stays text. The agents of the two extra plugins are `explorer` and
+`security-reviewer`.
+
+In OpenCode 2 the call returns at once and only says that the agent is working in
+the background. The answer comes as a later message, `<background-result ...>`. So
+each of the three skills says near its top that this first reply is neither an answer
+nor a failure, and that the model ends its turn and waits.
+
+OpenCode shows a model at most 50 KB of a tool's answer and saves the whole of it in a
+file: OpenCode 1 shows the start, OpenCode 2 the start and the end. The workflow
+skill is about 150 KB, so it says near its top to read that file, and the rules above
+stand there too, in the part that both versions show. `test/skills.test.ts` holds the
+rules, and the host test works the steps in both versions.
 
 **Two agents have the names that the hook triggers watch for.** Rename one only with
 `AGENT_SECTIONS` and the trigger tables. `src/index.test.ts` and

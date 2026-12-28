@@ -11,7 +11,7 @@ export type Action =
   | { do: "shell"; command: string }
   | { do: "write"; path: string; content: string }
   | { do: "patch"; path: string; text: string }
-  | { do: "read"; path: string }
+  | { do: "read"; path: string; offset?: number }
   | { do: "skill"; name: string }
   | { do: "agent"; name: string; prompt: string };
 
@@ -21,8 +21,8 @@ export type Script = Generator<Action, string, string>;
 /** One conversation. `key` is a text that only this one's requests hold; no key may be part of another. */
 export interface Play {
   key: string;
-  /** `received` is the person's request as OpenCode sent it to the model. */
-  main(received: string): Script;
+  /** `received` is the person's request as OpenCode sent it to the model, `told` what it told the model about its tools, agents and skills. */
+  main(received: string, told: string): Script;
   /** What each agent does, by its name. */
   agents?: Record<string, AgentPlay>;
 }
@@ -32,6 +32,8 @@ export interface AgentPlay {
   script(prompt: string, system: string): Script;
   /** Holds the agent's first request back while it is true. */
   holds?(playing: Playing): boolean;
+  /** Why the model's provider refuses the agent's request, for an agent that ends with an error. */
+  fails?: string;
 }
 
 export interface Done {
@@ -50,6 +52,8 @@ export interface AgentRun {
   offered: string[];
   steps: Done[];
   finished: boolean;
+  /** How many agents had ended when this one started. */
+  after: number;
 }
 
 /** What has happened in a conversation so far. */
@@ -90,7 +94,7 @@ export function toolCall(host: Host, action: Action): { tool: string; args: obje
     case "patch":
       return { tool: v1 ? "apply_patch" : "patch", args: { patchText: action.text } };
     case "read":
-      return { tool: "read", args: { [v1 ? "filePath" : "path"]: action.path } };
+      return { tool: "read", args: { [v1 ? "filePath" : "path"]: action.path, ...(action.offset && { offset: action.offset }) } };
     case "skill":
       return { tool: "skill", args: { [v1 ? "name" : "id"]: action.name } };
     case "agent": {
@@ -223,14 +227,18 @@ class Conversation {
 
   /** An agent's request. One with no results yet is a new start. */
   async agent(name: string, messages: Message[], offered: string[]): Promise<Response> {
-    const { script, holds } = this.play.agents![name];
+    const { script, holds, fails } = this.play.agents![name];
     const { agents } = this.state;
     const prompt = textsOf(messages, "user");
     if (!messages.some(({ role }) => role === "tool")) {
-      const started: AgentRun = { name, system: textsOf(messages, "system"), prompt, offered, steps: [], finished: false };
+      const started: AgentRun = { name, system: textsOf(messages, "system"), prompt, offered, steps: [], finished: false, after: agents.filter(({ finished }) => finished).length };
       agents.push(started);
       this.state.flow.push(`${name} starts`);
       while (holds?.(this.state) && !this.state.finished && !this.stopped) await Bun.sleep(30);
+      if (fails) {
+        started.finished = true;
+        return Response.json({ error: { message: fails, type: "invalid_request_error" } }, { status: 400 });
+      }
       try {
         this.agents.set(started, new Follower(this.host, script(prompt, started.system)));
       } catch (error) {
@@ -250,13 +258,13 @@ class Conversation {
     }
   }
 
-  main(messages: Message[], offered: string[]): Response {
+  main(messages: Message[], offered: string[], about: string): Response {
     const { state } = this;
     if (state.problems.length > 0) return say("finished");
     try {
       if (!this.follower) {
         state.received = textsOf(messages, "user");
-        this.follower = new Follower(this.host, this.play.main(state.received));
+        this.follower = new Follower(this.host, this.play.main(state.received, `${textsOf(messages, "system")}\n${about}`));
       }
       return this.follower.answer(messages, offered);
     } catch (error) {
@@ -296,7 +304,7 @@ export function startModelServer(host: Host): ModelServer {
         unknown.push(`${request.method} ${pathname}`);
         return Response.json({ error: { message: "not found" } }, { status: 404 });
       }
-      const asked = (await request.json()) as { messages?: Message[]; tools?: { function?: { name?: string } }[] };
+      const asked = (await request.json()) as { messages?: Message[]; tools?: { function?: { name?: string; description?: string } }[] };
       const messages = asked.messages ?? [];
       const offered = (asked.tools ?? []).map((tool) => tool.function?.name ?? "");
       const first = textOf(messages.find((message) => message.role === "user")?.content);
@@ -311,7 +319,7 @@ export function startModelServer(host: Host): ModelServer {
         unknown.push(`a model request of no case: ${first.slice(0, 200)}`);
         return say("finished");
       }
-      return agent ? conversation.agent(agent, messages, offered) : conversation.main(messages, offered);
+      return agent ? conversation.agent(agent, messages, offered) : conversation.main(messages, offered, (asked.tools ?? []).map((tool) => tool.function?.description ?? "").join("\n"));
     },
   });
 

@@ -53,7 +53,7 @@ Anything else is an error: print `"stride-opencode-lite-init: unknown argument: 
 
 Resolve the target path as exactly `./.stride_lite.md` relative to the current working directory. Do not canonicalize, do not follow symlinks to alternate locations.
 
-Collision-check pattern (mirrors `stride-lite/install.sh:54-67`):
+Collision-check pattern (mirrors `stride-lite/install.sh:54-67`), for the tool `bash`, in OpenCode 2 `shell`:
 
 ```bash
 TARGET=".stride_lite.md"
@@ -159,14 +159,14 @@ If you catch yourself thinking any of these, stop: this skill writes one file an
 - "The create commands should really require `/stride-lite-init` first — I'll say so."
 - "I'll check that the email address resolves before I write the file."
 
-**All of these mean: write the template, print the message, exit.** Hook execution belongs to the OpenCode harness via `src/index.ts`; running a section here either doubles its side effects or removes the the thrown error that was the whole point of it.
+**All of these mean: write the template, print the message, exit.** Hook execution belongs to the OpenCode harness via `src/index.ts`; running a section here either doubles its side effects or removes the thrown error that was the whole point of it.
 
 ## Rationalization Table
 
 | Excuse | Reality | Consequence |
 |---|---|---|
 | "I just scaffolded `.stride_lite.md` — I'll run the `## before_task` block once to prove it works." | This skill is a **pure scaffolder**: write the file, print the message, exit. The OpenCode harness fires the sections from `src/index.ts` at the real lifecycle intercept points. | The section runs **twice** — once by your hand and once when the harness fires it on the real dispatch — so an `## after_goal` that tags a release, deploys, or posts a notification does all of it twice, and neither run knows about the other. |
-| "The harness fires `## after_task` anyway — running it here is the same thing, just earlier." | `before_task` and `after_task` are **blocking `tool.execute.before`** hooks. Their entire value is the the thrown error that stops the dispatch. | Run by hand, a non-zero exit is a message on your screen and nothing more: the `stride-opencode-lite-task-reviewer` dispatch it was supposed to block proceeds, so the gate never fires at all. The failure mode is not "ran twice" but "never ran". |
+| "The harness fires `## after_task` anyway — running it here is the same thing, just earlier." | `before_task` and `after_task` are **blocking `tool.execute.before`** hooks. Their entire value is the thrown error that stops the dispatch. | Run by hand, a non-zero exit is a message on your screen and nothing more: the `stride-opencode-lite-task-reviewer` dispatch it was supposed to block proceeds, so the gate never fires at all. The failure mode is not "ran twice" but "never ran". |
 | "`.stride_lite.md` already exists but it's probably still the default template — I'll pass `--force` and rewrite it." | With `--force` the target is removed before the write. Without it the skill refuses and exits non-zero pointing at the flag. | The user's filled-in `## before_task`, `## after_task` and `## after_goal` — their test command, their deploy step, their contact address — are deleted with no prompt, no backup and no diff, and the skill prints its ordinary success message on top. |
 | "The user ran this from a subdirectory — they clearly meant the repo root, so I'll resolve up to it." | The target is exactly `./.stride_lite.md` relative to the cwd at invocation: no `../`, no `$HOME`, no canonicalization, no symlink following. | In a monorepo or a nested checkout the root you resolve to is a directory the user never named, and a `.stride_lite.md` already sitting there — with somebody else's `## after_task` in it — is the file you are about to collision-check and, under `--force`, delete. |
 | "The user has no goal-completion command — I'll leave `## after_goal` out of the scaffold." | The template contract is exact and ordered: `## email`, `## before_task`, `## after_task`, `## after_goal`. An empty fenced `bash` block is the intended no-op shape for an unused hook. | `test/smoke.sh` byte-diffs this template against its own copy, so the suite goes red immediately — and the user never discovers `after_goal` exists, because the scaffold is the only place it is ever named to them. |

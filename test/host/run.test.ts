@@ -10,7 +10,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { type Case, casesOf, hookFile, type Install, type Left, LISTED, loadErrors, problemsOf, REPO, saysHowToStart, SECRET, SECTIONS, shellBlocks, blockWith, failing, toolProblems } from "./cases";
+import { type Case, casesOf, hookFile, type Install, type Left, LISTED, loadErrors, names, problemsOf, REPO, saysHowToStart, SECRET, SECTIONS, shellBlocks, blockWith, failing, toolProblems } from "./cases";
 import { addressIn } from "./drive";
 import { agentMark, startModelServer, toolCall, type Action, type AgentPlay, type ModelServer, type Playing, type Script } from "./model-server";
 import { lostItsParent, ProcessTracker } from "./processes";
@@ -150,6 +150,31 @@ function* oneStep(): Script {
 }
 
 describe("the scripted model", () => {
+  test("a script gets what OpenCode told the model about its tools, agents and skills", async () => {
+    const got: string[] = [];
+    const model = startModelServer("V1");
+    try {
+      model.play({
+        key: KEY,
+        *main(received, told) {
+          got.push(received, told);
+          return "over";
+        },
+      });
+      const tools = [{ type: "function", function: { name: "task", description: "starts: helper" } }, { type: "function", function: { name: "read" } }];
+      await fetch(`${model.url}/chat/completions`, { method: "POST", body: JSON.stringify({ messages: [{ role: "system", content: "skills: made-up" }, user], tools }) });
+      expect(got).toEqual([user.content, "skills: made-up\nstarts: helper\n"]);
+    } finally {
+      await model.stop();
+    }
+  });
+
+  test("a read goes on at a line in both versions, and from the start names none", () => {
+    expect(toolCall("V1", { do: "read", path: "/a", offset: 7 }).args).toEqual({ filePath: "/a", offset: 7 });
+    expect(toolCall("V2", { do: "read", path: "/a", offset: 7 }).args).toEqual({ path: "/a", offset: 7 });
+    expect(toolCall("V2", { do: "read", path: "/a" }).args).toEqual({ path: "/a" });
+  });
+
   test("the scripted model answers a request with the next step's tool call and stops when the script ends", async () => {
     const results: string[] = [];
     function* script(): Script {
@@ -378,7 +403,7 @@ describe("an agent", () => {
       expect(await ask(model, [...own, result("text")], ["read"])).toEqual({ text: "done" });
       expect(seen).toEqual([prompt.content, "you help", "text"]);
       expect(playing.agents).toEqual([
-        { name: "helper", system: "you help", prompt: prompt.content, offered: ["read"], steps: [{ action: { do: "read", path: "/a" }, result: "text" }], finished: true },
+        { name: "helper", system: "you help", prompt: prompt.content, offered: ["read"], steps: [{ action: { do: "read", path: "/a" }, result: "text" }], finished: true, after: 0 },
       ]);
       expect(playing).toMatchObject({ steps: [], finished: false });
     };
@@ -410,6 +435,20 @@ describe("an agent", () => {
       expect(playing).toMatchObject({ finished: true, problems: ["helper: the prompt holds no charter"] });
     };
     await withModel("V1", script, use, helper);
+  });
+
+  test("whose request the provider refuses ends with that error, and counts as ended for the next one", async () => {
+    const refused = { ...answers, fails: "made-up error" };
+    const use = async (model: ModelServer, playing: Playing) => {
+      await ask(model, [user], TOOLS.V2);
+      const request = () => fetch(`${model.url}/chat/completions`, { method: "POST", body: JSON.stringify({ messages: [prompt], tools: [] }) });
+      const answer = await request();
+      expect([answer.status, await answer.json()]).toEqual([400, { error: { message: "made-up error", type: "invalid_request_error" } }]);
+      await request();
+      expect(playing.agents).toMatchObject([{ finished: true, after: 0, steps: [] }, { after: 1 }]);
+      expect(playing.problems).toEqual([]);
+    };
+    await withModel("V2", script, use, refused);
   });
 
   test("is held back while its case says so", async () => {
@@ -508,7 +547,7 @@ describe("a case", () => {
   const playing = (more: Partial<Playing>): Playing => ({ received: "", steps: [], agents: [], flow: [], waits: 0, problems: [], finished: true, ...more });
   const left = ({ host = "V1", permissions = [], project = files, log = "", ...more }: Partial<Playing> & Partial<Left>): Left => ({ host, permissions, project, log, playing: playing(more) });
   const wrong = (key: string, more: Partial<Playing> & Partial<Left>) => problemsOf(caseOf(key), left(more));
-  const worked = (name: string, more = {}) => ({ name, system: "", prompt: "", offered: [], steps: [], finished: true, ...more });
+  const worked = (name: string, more = {}) => ({ name, system: "", prompt: "", offered: [], steps: [], finished: true, after: 0, ...more });
   const [DECOMPOSER, EXPLORER, REVIEWER] = LISTED.agent;
 
   test("is wrong when its script stopped or OpenCode asked for leave", () => {
@@ -769,6 +808,131 @@ describe("a case", () => {
     expect(saysHowToStart("V1", "Call `task`.\n\nIt has `subagent_type`.")).toBe(false);
     const skill = (name: string, result: string) => ({ action: { do: "skill", name } as Action, result });
     expect(wrong("hk-starts", { steps: [skill("a", v1), skill("b", v2)] })).toEqual(["b does not name the tool that starts an agent"]);
+  });
+
+  /** Works a case's script by hand with these answers, and gives the steps it took. */
+  const follow = (key: string, host: "V1" | "V2", answer: (action: Action) => string, told = "") => {
+    const script = caseOf(key).play({ host, project: files, settings: files }).main("", told);
+    const actions: Action[] = [];
+    let step = script.next();
+    while (!step.done) {
+      actions.push(step.value as Action);
+      step = script.next(answer(step.value as Action));
+    }
+    return actions;
+  };
+  const skillText = (name: string) => readFileSync(join(REPO, `skills/${name}/SKILL.md`), "utf8");
+
+  test("of the workflow's whole text reads the saved file to its end, in either version's words, and needs the skill's own text", () => {
+    const text = skillText("stride-opencode-lite-workflow");
+    const lines = text.split("\n");
+    const numbered = (from: number, to: number) => lines.slice(from - 1, to).map((line, i) => `${from + i}: ${line}`).join("\n");
+    for (const [note, more] of [["Full output saved to: /saved/one", "(Showing lines 1-600. Use offset=601 to continue.)"], ["[lines 2-3 cut; full output saved to /saved/one]", "[Output truncated. Continue reading with offset: 601]"]]) {
+      const answer = (action: Action) => (action.do !== "read" ? `${text.slice(0, 9000)}\n${note}` : action.offset === 1 ? `${numbered(1, 600)}\n${more}` : numbered(601, lines.length));
+      expect(follow("hk-whole", "V1", answer).slice(1)).toEqual([{ do: "read", path: "/saved/one", offset: 1 }, { do: "read", path: "/saved/one", offset: 601 }]);
+      expect(() => follow("hk-whole", "V1", (action) => (action.do === "read" ? "no such file" : answer(action)))).toThrow("line 1 of the workflow's text did not come");
+      expect(() => follow("hk-whole", "V1", (action) => answer(action).replace("Clear", "Keep"))).toThrow("the text is not the skill's");
+    }
+    // A text that OpenCode shows whole needs no file.
+    expect(follow("hk-whole", "V2", () => text)).toHaveLength(1);
+    const shown = (result: string) => wrong("hk-whole", { host: "V2", steps: [{ action: { do: "skill", name: "a" }, result }] });
+    expect(shown("## Read this whole text before you start\n\n`subagent` with `agent`")).toEqual([]);
+    expect(shown("")).toHaveLength(2);
+  });
+
+  test("of the decomposer needs one yaml block, its files, and no answer in the first reply", () => {
+    const [create, folder] = ["hk-decomposes", join(files, "docs/implementation/PENDING/add-news")];
+    const { agents } = caseOf(create).play({ host: "V2", project: files, settings: files });
+    const answer = agents![DECOMPOSER].script("", "").next().value as string;
+    const reply = (text: string) => (action: Action) => {
+      if (action.do === "write") {
+        mkdirSync(dirname(action.path), { recursive: true });
+        writeFileSync(action.path, action.content);
+      }
+      return action.do === "skill" ? skillText(action.name) : text;
+    };
+    expect(() => follow(create, "V2", reply(`${answer}\n${answer}`))).toThrow("holds 2 yaml blocks");
+    expect(() => follow(create, "V2", reply("The agent is working in the background"))).toThrow("did not come");
+    const prompt = (follow(create, "V2", reply(answer)).find(({ do: kind }) => kind === "agent") as { prompt: string }).prompt;
+    expect(readdirSync(folder).sort()).toEqual(["goal.md", "task1.md", "task2.md"]);
+    const step = (first?: string) => ({ action: { do: "agent", name: DECOMPOSER, prompt } as Action, result: answer, first });
+    const judged = (host: Host, first?: string, received = prompt) => wrong(create, { host, steps: [step(first)], agents: [worked(DECOMPOSER, { prompt: received })] });
+    expect(judged("V2", "it works in the background")).toEqual([]);
+    expect(judged("V1")).toEqual([]);
+    expect(judged("V2")).toHaveLength(1);
+    expect(judged("V2", "```yaml")).toEqual(["the first reply already held the answer"]);
+    expect(judged("V1", undefined, `${prompt}\nMADE_UP=${SECRET}`)).toEqual(["OpenCode attached a file that the requirements name"]);
+    expect(judged("V1", undefined, "Add news")).toEqual(["the requirements did not reach the agent as they were written"]);
+  });
+
+  test("of the explorer before the reviewer is wrong when the reviewer started first, or on the first reply", () => {
+    const flow = ["before_task", `${EXPLORER} starts`, "after_task", `${REVIEWER} starts`];
+    const step = (first?: string) => ({ action: { do: "agent", name: EXPLORER, prompt: "" } as Action, result: "", first });
+    const agents = (after: number) => [worked(EXPLORER), worked(REVIEWER, { after })];
+    expect(wrong("hk-order", { host: "V2", flow, agents: agents(1), steps: [step("working"), step("working")] })).toEqual([]);
+    expect(wrong("hk-order", { host: "V1", flow, agents: agents(1), steps: [step(), step()] })).toEqual([]);
+    expect(wrong("hk-order", { host: "V1", flow, agents: agents(0), steps: [step(), step()] })).toHaveLength(1);
+    expect(wrong("hk-order", { host: "V2", flow, agents: agents(1), steps: [step("working"), step()] })).toHaveLength(1);
+    expect(wrong("hk-order", { host: "V1", flow: flow.slice(0, 2), agents: agents(1), steps: [step(), step()] })).toHaveLength(1);
+  });
+
+  test("of an agent that fails needs the version's own form of the error, no other agent and the marker gone", () => {
+    const right = '<background-result kind="subagent" sessionID="a" state="error">host-test-model-error';
+    const judged = (host: Host, result: string, more: Partial<Playing> = {}) =>
+      wrong("hk-breaks", { host, flow: ["before_task", `${EXPLORER} starts`], agents: [worked(EXPLORER)], steps: [{ action: { do: "agent", name: EXPLORER, prompt: "" }, result }], ...more });
+    expect(judged("V2", right)).toEqual([]);
+    expect(judged("V1", "host-test-model-error")).toEqual([]);
+    expect(judged("V2", right.replace("error", "completed"))).toHaveLength(1);
+    expect(judged("V1", "it failed")).toHaveLength(1);
+    expect(judged("V1", "host-test-model-error", { agents: [worked(EXPLORER), worked(REVIEWER)] })).toHaveLength(1);
+    const marker = join(files, ".stride-opencode-lite/.orchestrator_active");
+    mkdirSync(dirname(marker), { recursive: true });
+    writeFileSync(marker, "");
+    try {
+      expect(judged("V2", right)).toEqual(["the marker is still there"]);
+    } finally {
+      rmSync(dirname(marker), { recursive: true });
+    }
+  });
+
+  test("a name counts as listed only as a whole word", () => {
+    expect(["- explorer: a", "`explorer`", "explorer"].map((text) => names(text, "explorer"))).toEqual([true, true, true]);
+    expect(["- stride-opencode-lite-task-explorer: a", "explorers", "explorer-two", ""].map((text) => names(text, "explorer"))).toEqual([false, false, false, false]);
+  });
+
+  test("of the extra plugins starts only the agents whose plugin's two names are listed, one after the other", () => {
+    const both = "- explorer: a\n- charter-generator: a\n- security-reviewer: a\n- security-review-essentials: a";
+    const project = join(files, "extras");
+    const text = skillText("stride-opencode-lite-workflow");
+    const answer = (action: Action) => {
+      if (action.do === "write") {
+        mkdirSync(dirname(action.path), { recursive: true });
+        writeFileSync(action.path, action.content);
+      }
+      return action.do === "skill" ? text : action.do === "agent" ? "the agent came to its end" : `${"a".repeat(40)}\ndiff_file=x`;
+    };
+    const ran = (told: string) => follow("hk-both", "V1", answer, told).flatMap((action) => (action.do === "agent" ? [action] : []));
+    expect(ran(both).map(({ name }) => name)).toEqual([REVIEWER, "explorer", "security-reviewer"]);
+    expect(ran(both).map(({ prompt }) => prompt.split("\n").slice(2))).toEqual([
+      ["goal/task1.md", "diff_file=x"],
+      ["CHARTER: a made-up one", "AUTHORIZED_NON_PRODUCTION: yes", "ALLOWED_HOSTS: none"],
+      ["/security-review invocation, mode: considerations", "diff_file=x"],
+    ]);
+    expect(ran("- explorer: a\n- security-reviewer: a").map(({ name }) => name)).toEqual([REVIEWER]);
+    expect(ran("- explorer: a\n- charter-generator: a").map(({ name }) => name)).toEqual([REVIEWER, "explorer"]);
+    expect(ran("- security-reviewer: a\n- security-review-essentials: a").map(({ name }) => name)).toEqual([REVIEWER, "security-reviewer"]);
+    const { agents } = caseOf("hk-both").play({ host: "V1", project, settings: files });
+    const explorer = (prompt: string) => agents!.explorer.script(prompt, "").next();
+    expect(explorer("AUTHORIZED_NON_PRODUCTION: yes\nALLOWED_HOSTS: none").done).toBe(true);
+    expect(() => explorer("AUTHORIZED_NON_PRODUCTION: yes")).toThrow("one line ALLOWED_HOSTS: none");
+    expect(() => explorer("ALLOWED_HOSTS: none")).toThrow("one line AUTHORIZED_NON_PRODUCTION: yes");
+    const judged = (key: string, ...agents: string[]) => wrong(key, { project, agents: agents.map((name, after) => worked(name, { after })) });
+    expect(judged("hk-both", REVIEWER, "explorer", "security-reviewer")).toEqual([]);
+    expect(judged("hk-secures", REVIEWER, "security-reviewer")).toEqual([]);
+    expect(judged("hk-explores", REVIEWER, "explorer")).toEqual([]);
+    expect(judged("hk-secures", REVIEWER)).toHaveLength(1);
+    expect(judged("hk-explores", REVIEWER, "explorer", "security-reviewer")).toHaveLength(1);
+    expect(wrong("hk-explores", { project, agents: [worked(REVIEWER), worked("explorer")] })).toHaveLength(1);
   });
 
   test("of the helpers is wrong for an option taken, requirements not read or read in another way, and yq", () => {

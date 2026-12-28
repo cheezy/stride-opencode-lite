@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — the skills told the model to start an agent by writing its name (D581)
+
+A name with `@` starts an agent when a person types it. In a model's own text it stays
+text. In OpenCode 2 a model could also take the first reply of the call, which only
+says that the agent is working, for its answer.
+
+- Each step that starts an agent now names the tool and the field for the agent's name:
+  `task` with `subagent_type` in OpenCode 1, `subagent` with `agent` in OpenCode 2.
+- In OpenCode 2 the model says which agent is working, ends its turn and goes on when
+  the result comes. The first reply is no longer taken for YAML, a report or a review.
+- The workflow skill tells the model to read the whole of its text first. OpenCode shows
+  a model only a part of a text this long, so the later steps could be missed.
+- An agent that ends with an error or was cancelled has a rule of its own, and the main
+  session does not do the agent's work in its place without saying so.
+- The workflow looks for the agents of stride-opencode-exploratory-testing and
+  stride-opencode-security-review under their OpenCode names, `explorer` and
+  `security-reviewer`. It looked for names that OpenCode never lists, so these steps
+  never ran. **With one of these plugins installed, its step can now run.** An
+  exploratory session still needs your word that the target is yours to test and is
+  not production, and the hosts it may reach, which the workflow asks for at its start.
+- The security reviewer gets the changes as a file, since it has no command that shows
+  changes which are not staged.
+- The skills tell the model to write an `@` in an agent's prompt in backquotes, because
+  OpenCode 1 attaches the file that an `@path` there names.
+
 ### Fixed — before_task and after_task never ran, and nobody heard of a failed after_goal (D580)
 
 The two blocking sections waited for the activation of skills that do not exist, so

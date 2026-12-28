@@ -24,6 +24,8 @@ You receive exactly three inputs from the calling skill:
 | `requirements_text` | string | The full concatenated text emitted by `lib/load_requirements_dir`. May be empty (fresh project with no requirements yet). Each file in the requirements directory is preceded by a `=== <relative-path> ===` header. |
 | `mode` | enum | Either `goal` (multi-task decomposition) or `task` (single-task structure). Driven by the calling skill — do not second-guess. |
 
+In both texts `` `@` `` stands for a plain `@`: read it so, and write a plain `@` in your output.
+
 If `requirements_text` is empty, lean entirely on the prompt and emit conservative tasks; do NOT invent requirements. Note the absence in `decomposition_notes`.
 
 ## Mode dispatch
