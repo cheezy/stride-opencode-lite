@@ -27,10 +27,12 @@ smoothing over:
 - the second release was tagged on a work commit that did its own bump and
   stamp, rather than on a separate release commit;
 - the first release's tag sits two commits after the commit that set its
-  version.
+  version;
+- the last task of a goal can be the release commit itself. It then also carries
+  that task's corrections to the documents and their tests.
 
-The most recent release followed the shape above exactly, and the
-`[Unreleased]` heading is back in place for the next one.
+The release commit leaves no `[Unreleased]` heading. A later commit puts it back
+(step 5 below).
 
 **Catalog: none.** OpenCode has no plugin marketplace, so there is no catalog
 repository to update. Users install from this repository — an `opencode.json`

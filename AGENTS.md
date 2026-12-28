@@ -79,11 +79,6 @@ command's output, and the README says so.
 
 ### Known gaps
 
-- **Hook environment variables are not supplied.** stride-lite's bash script
-  derives `HOOK_NAME`, `TASK_FILE`, `TASK_TITLE` and similar and exports them
-  for the user's commands. The executor here takes no `env` option, so those
-  variables are absent. Commands that reference them see empty values rather
-  than failing.
 - **No real model has worked a goal with these triggers.** `bun run test:host` works
   a goal with two tasks in both versions with a scripted model, and checks the order
   of the sections. Whether ordinary, unrelated tool use trips a hook has not
@@ -92,6 +87,21 @@ command's output, and the README says so.
   not covered by a test rather than covered by a fabricated one. It is kept as
   defence for the never-blocks contract should the parser or executor ever gain
   a throwing path.
+- **Three ways to use the plugin have not been run:** an install from github.com itself
+  (the settings entry that names the repository was tried in both versions with a local
+  copy standing in for GitHub), `install.ps1` on Windows, and an OpenCode version other
+  than the two that `bun run test:host` uses.
+- **A patch that moves a file onto `.stride_lite.md`, and an agent's path that starts
+  with `~` or with a name and a colon,** are refused in unit tests, not yet in the host
+  test.
+
+### Differences from stride-lite, by choice
+
+- **Hook environment variables are not supplied.** stride-lite's bash script
+  derives `HOOK_NAME`, `TASK_FILE`, `TASK_TITLE` and similar and exports them
+  for the user's commands. The executor here takes no `env` option, so those
+  variables are absent. Commands that reference them see empty values rather
+  than failing.
 - **The timeout is per command, not per section.** stride-lite's 60s budget
   covers a whole hook invocation; here each command gets its own 60s.
 
@@ -401,7 +411,7 @@ deliberately rather than discovered.
 | `skills/stride-opencode-lite-create-goal/` | creating a goal, decomposing an initiative into tasks on disk | `<output-dir>/<slug>/goal.md` + `taskN.md` | stride-lite |
 | `skills/stride-opencode-lite-create-task/` | creating one standalone task or defect | `<output-dir>/tasks/<slug>.md` | stride-lite |
 | `skills/stride-opencode-lite-init/` | scaffolding `.stride_lite.md` | `./.stride_lite.md` | stride-lite |
-| `skills/stride-opencode-lite-workflow/` | — | — | **stub**, owned by the workflow-port task |
+| `skills/stride-opencode-lite-workflow/` | working a goal directory to its end | Completion Summaries in `taskN.md` and `goal.md` | stride-lite |
 
 **Naming is a hard rule.** A skill's frontmatter `name` MUST equal its directory
 basename, and both MUST carry this plugin's identity (`stride-opencode-lite-*`),
@@ -411,9 +421,7 @@ Pinned by `test/skills.test.ts`.
 
 **Frontmatter shape:** `name`, `description`, `license: MIT`,
 `compatibility: opencode`, `metadata.category` / `metadata.version`.
-`skills_version` is a Claude Code key and must not appear. (The workflow stub
-predates this and still carries only `name`/`description` — owed to the
-workflow-port task.)
+`skills_version` is a Claude Code key and must not appear.
 
 ### The byte-identity promise (hard rule)
 
@@ -535,6 +543,9 @@ command. Both stages have negative controls, in-script and in the wrapper.
   can see this — it needs a human noticing the corpus no longer reflects what the
   skills produce. Recorded rather than papered over with a check that cannot
   work.
+
+### Not ported, and other known limits
+
 - `select_workflow_branch.md`, `task-enricher` and `hook-diagnostician` remain
   unported, and **no ported skill dispatches them**. The workflow skill references
   them only as unported: Step 1a performs the sparse check itself and routes a
@@ -703,17 +714,9 @@ spec's own function. A regression in this control surfaces there.
 same two-phase pattern applies as for `lib/`: the sibling lite port's initial
 release shipped exactly these three agents, and those two arrived later bundled
 with the workflow-skill steps that dispatch them. A grep of the three ported
-agents found **zero** references to either, so nothing dangles. The workflow-port
-task owns them.
-
-**Assumptions that task owes a reconciliation.** The agent bodies now name
-`stride-opencode-lite-create-goal` and `stride-opencode-lite-create-task`, whose
-real names a later task fixes; and `stride-opencode-lite-task-reviewer` cites a workflow-skill step
-that does not exist yet, though the rule it cites is spelled out inline where it
-is used, so nothing is lost while the citation dangles.
+agents found **zero** references to either, so nothing dangles. Both stay unported:
+see "Not ported, and other known limits".
 
 stride-lite's `lib/` also contains `select_workflow_branch.md`. It is **not**
-part of this set. It is consumed by the workflow orchestrator skill, and in
-stride-lite's sibling ports it arrived with that skill rather than with the
-initial four helpers — so it belongs to the workflow-port task, not here. It is
-not host-specific; it is simply sequenced later.
+part of this set, and it stays unported: the workflow skill reads its decision
+table itself. See "Not ported, and other known limits".

@@ -65,7 +65,7 @@ describe("the agent roster", () => {
       .sort();
 
     // Catches a stray fourth agent and a rename alike. The two stride-lite
-    // agents not ported here belong to the workflow-port task.
+    // agents not ported are named in AGENTS.md.
     expect(present).toEqual([...AGENTS].map((a) => `${a}.md`).sort());
   });
 });

@@ -1112,6 +1112,63 @@ describe("install.sh without a home folder", () => {
   });
 });
 
+describe.each([["install.sh", false], ["install.ps1", true]] as const)("%s outside a whole clone", (script, ps) => {
+  it.skipIf(ps && !pwshPresent)("copies nothing and says to start it from the project", async () => {
+    const alone = await tmp("alone");
+    await cp(join(repoRoot, script), join(alone, script));
+    const { stderr, exitCode, cwd } = await run(alone, { ps });
+
+    expect(exitCode).toBe(1);
+    expect(stderr).toContain("start the installer of that clone from your project.");
+    expect(await readdir(cwd)).toEqual([]);
+  }, PWSH_TIMEOUT_MS);
+});
+
+describe("the install steps of the README, run as they stand there", () => {
+  const CLONE = "git clone https://github.com/cheezy/stride-opencode-lite.git ~/stride-opencode-lite";
+
+  /** The commands of Step 2's block in this language, with a made-up project for the example's. */
+  const step2 = async (language: string, project: string): Promise<string[]> => {
+    const readme = await Bun.file(join(repoRoot, "README.md")).text();
+    const section = readme.split("### Step 2")[1]!.split("\n#### ")[0]!;
+    const block = section.split(`\n\`\`\`${language}\n`)[1]!.split("\n```")[0]!;
+    return block.split("\n").map((line) => line.replace("/path/to/your/project", `"${project}"`));
+  };
+
+  /** A home folder that holds the clone, and a project that has nothing yet. */
+  const place = async () => {
+    const [home, project] = [await tmp("home"), await tmp("proj")];
+    await symlink(repoRoot, join(home, "stride-opencode-lite"));
+    return { home, project };
+  };
+
+  const start = (cmd: string[], cwd: string, home: string) =>
+    Bun.spawnSync(cmd, { cwd, env: { PATH: process.env.PATH, HOME: home } }).exitCode;
+
+  it("a person who follows them gets the files in the project and in the settings folder", async () => {
+    const { home, project } = await place();
+    const [clone, ...lines] = await step2("bash", project);
+    expect(clone).toBe(CLONE);
+    expect(start(["bash", "-ec", lines.join("\n")], home, home)).toBe(0);
+
+    const inProject = await installedPaths(join(project, ".opencode"));
+    expect(inProject).toContain("commands/create-goal.md");
+    expect(await installedPaths(join(home, ".config/opencode"))).toEqual(inProject);
+  });
+
+  it.skipIf(!pwshPresent)("the PowerShell lines do the same", async () => {
+    const { home, project } = await place();
+    const [clone, ...lines] = await step2("powershell", project);
+    expect(clone).toBe('git clone https://github.com/cheezy/stride-opencode-lite.git "$HOME/stride-opencode-lite"');
+    expect(start(["pwsh", "-NoProfile", "-Command", lines.join("\n")], home, home)).toBe(0);
+
+    const inProject = await installedPaths(join(project, ".opencode"));
+    expect(inProject).toContain("commands/create-goal.md");
+    const settings = join(home, ".config/opencode");
+    expect(existsSync(join(settings, "commands/create-goal.md"))).toBe(true);
+  }, PWSH_TIMEOUT_MS);
+});
+
 describe("what an install leaves out", () => {
   it("no command, agent or skill names a file of this repository that an install does not hold", async () => {
     // Everything here that is not installed, as a text would name it.

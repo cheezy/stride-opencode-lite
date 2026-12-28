@@ -75,7 +75,7 @@ done
 # replacing it, which makes the verification below unfalsifiable.
 if [ ! -f "$SRC/package.json" ] || [ ! -d "$SRC/skills" ]; then
   printf 'install.sh: %s does not look like a stride-opencode-lite checkout.\n' "$SRC" >&2
-  printf 'Clone the repository and run this script from its root.\n' >&2
+  printf 'Clone the repository, and start the installer of that clone from your project.\n' >&2
   exit 1
 fi
 

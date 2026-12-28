@@ -11,11 +11,11 @@ import { REVIEWER_COMMANDS } from "../src/agent-limits";
  * Static shape checks for the ported skills.
  *
  * As with `agents.test.ts`, these are markdown files with no runtime here, so
- * every assertion is a shape check or a text extraction. What it CANNOT
- * establish, and what therefore stays a known gap in AGENTS.md: that OpenCode
- * discovers `skills/` and honours this frontmatter, that the activation
- * descriptions route the intended prompts without colliding with each other,
- * and that a real model follows the flows and produces the files they describe. All of that needs a running OpenCode.
+ * every assertion is a shape check or a text extraction. That OpenCode finds
+ * `skills/` is the host test's part (test/host/). What stays a known gap in
+ * AGENTS.md: that the activation descriptions route the intended prompts without
+ * colliding with each other, and that a real model follows the flows and
+ * produces the files they describe.
  */
 
 const repoRoot = new URL("..", import.meta.url).pathname;
@@ -599,7 +599,7 @@ describe("how the skills start their agents (D581)", () => {
 });
 
 describe("the skills directory", () => {
-  it("contains the three ported skills alongside the workflow stub", async () => {
+  it("contains the four ported skills", async () => {
     const present = (await readdir(skillsDir, { withFileTypes: true }))
       .filter((e) => e.isDirectory())
       .map((e) => e.name)

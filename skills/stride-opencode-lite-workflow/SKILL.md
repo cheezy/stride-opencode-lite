@@ -180,7 +180,7 @@ Both inputs come from the active task file's own rendered markdown — see [Read
 Read the rows top to bottom and take the first that matches.
 
 <!-- canon:decision-matrix-authority v1 -->
-**This table is normative on its own in this port.** stride-lite backs it with a reference implementation its smoke suite diffs the table against; that helper is not ported here, so there is no second copy to drift from and nothing to diff. Read the rows and apply them. If you are looking for the helper because this paragraph used to promise it, see the Known gaps in `AGENTS.md`.
+**This table is normative on its own in this port.** stride-lite backs it with a reference implementation its smoke suite diffs the table against; that helper is not ported here, so there is no second copy to drift from and nothing to diff. Read the rows and apply them. If you are looking for the helper because this paragraph used to promise it, see "Not ported, and other known limits" in `AGENTS.md`.
 
 **Resolve the branch by reading the task file in context.** The `## Bash scope` section below sanctions no helper invocation for this, and that is deliberate twice over: no such helper ships here, and even where one does the workflow already has the file open, so a shell-out would widen the scope for something you can read directly. This is the same arrangement as the creation skills' `resolve_output_path`, which Step 8's archive move hand-mirrors rather than runs.
 

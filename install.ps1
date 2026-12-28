@@ -73,7 +73,7 @@ $Src = Split-Path -Parent $MyInvocation.MyCommand.Path
 if (-not (Test-Path (Join-Path $Src 'package.json')) -or
     -not (Test-Path (Join-Path $Src 'skills'))) {
   [Console]::Error.WriteLine("install.ps1: $Src does not look like a stride-opencode-lite checkout.")
-  [Console]::Error.WriteLine("Clone the repository and run this script from its root.")
+  [Console]::Error.WriteLine("Clone the repository, and start the installer of that clone from your project.")
   exit 1
 }
 

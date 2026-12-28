@@ -16,8 +16,9 @@ hook file.
 >   `hook-diagnostician` agents are unported (4 of stride-lite's 5 lib specs, 3 of
 >   its 5 agents), and no ported skill dispatches them.
 >
-> `AGENTS.md` carries the full Known gaps list, which is the authority. This
-> README will be expanded when the port is complete.
+> `AGENTS.md` is the authority: its Known gaps are what is unproven, and its "Not
+> ported, and other known limits" is what is missing. This README will be expanded
+> when the port is complete.
 
 ## Installation — two separate steps
 
@@ -65,18 +66,23 @@ that file, and OpenCode 2 skips it.
 > installed plugin. They must live on disk at the documented paths below,
 > regardless of whether the plugin is installed via `github:` or locally.
 
+**Start the installer from your project's folder**, not from the clone: a project
+install goes to `.opencode/` in the folder you are in.
+
 ```bash
-git clone https://github.com/cheezy/stride-opencode-lite.git
-cd stride-opencode-lite
-./install.sh            # into ./.opencode/ of the project you are in
-./install.sh --global   # for all projects, into OpenCode's settings folder
+git clone https://github.com/cheezy/stride-opencode-lite.git ~/stride-opencode-lite
+cd /path/to/your/project
+~/stride-opencode-lite/install.sh            # into .opencode/ of this project
+~/stride-opencode-lite/install.sh --global   # or for all projects, into OpenCode's settings folder
 ```
 
 On Windows, or anywhere with PowerShell:
 
 ```powershell
-.\install.ps1
-.\install.ps1 -Global
+git clone https://github.com/cheezy/stride-opencode-lite.git "$HOME/stride-opencode-lite"
+cd /path/to/your/project
+& "$HOME/stride-opencode-lite/install.ps1"
+& "$HOME/stride-opencode-lite/install.ps1" -Global
 ```
 
 #### The settings folder
@@ -159,10 +165,12 @@ one, so with both installed each answers for itself.
 ### Updating the plugin
 
 **The earlier releases load in neither OpenCode 1.19.6 nor OpenCode 2.6.7,** so
-none of their hook sections ran there, and they never set the variable above. If
-the check prints nothing, OpenCode may still use its copy of one of them:
+none of their hook sections ran there, and they never set the variable above.
+**So read your `.stride_lite.md` before you update from one of them:** the plugin now
+runs the commands in it. Then do each of these steps:
 
-1. **Remove OpenCode's copy**, and it installs the current one at its next start:
+1. **Remove OpenCode's copy**, which it may go on using. It installs the current one
+   at its next start:
    - OpenCode 1: `rm -rf ~/.cache/opencode/packages/github:cheezy/stride-opencode-lite*`
    - OpenCode 2: `rm -rf ~/.cache/opencode/npm/git-stride-opencode-lite-*`
 
@@ -170,8 +178,11 @@ the check prints nothing, OpenCode may still use its copy of one of them:
 2. **Check the entry in your settings**: the key for your version, and for a clone
    its folder. OpenCode 1 does not load a clone that only lies in
    `.opencode/plugins/`, so name it in the settings.
-3. **Copy the skills, agents and commands again** from the same version, as in
-   Step 2 with `--force`. OpenCode never updates those files.
+3. **Copy the skills, agents and commands again** from the same version. OpenCode
+   never updates those files. Run `git pull` in the clone from Step 2, and then its
+   installer with `--force`, from each project that has the files. For a global install,
+   run it with `--global --force`. With both, do both. In PowerShell the options are
+   `-Force` and `-Global -Force`, not the forms with two dashes.
 4. **Delete the old agents and the old init command.** Earlier versions installed
    `agents/task-explorer.md`, `agents/task-reviewer.md`,
    `agents/create-decomposer.md` and `commands/init.md`. While they are there,
@@ -336,12 +347,12 @@ says how to give a command text from somewhere else.
 | `stride-lite-init` | `stride-opencode-lite-init` | `./.stride_lite.md` |
 
 ```
-create-goal Add real-time notifications for board comments
-create-goal Add notifications --requirements-dir docs/reqs --output-dir build/goals
-create-task Fix the typo in the login button label
-create-task Harden the CSV importer --requirements-dir docs/reqs
-stride-lite-init
-stride-lite-init --force
+/create-goal Add real-time notifications for board comments
+/create-goal Add notifications --requirements-dir docs/reqs --output-dir build/goals
+/create-task Fix the typo in the login button label
+/create-task Harden the CSV importer --requirements-dir docs/reqs
+/stride-lite-init
+/stride-lite-init --force
 ```
 
 ## Output layout
@@ -531,8 +542,8 @@ sweep (goal G401) will move `stride-lite` further ahead, so this list is a
 snapshot, not a permanent boundary. It is here so the next person to compare the
 two plugins can tell **deliberate scope from oversight** without diffing them.
 
-**Artifacts that do not exist here.** Everything else in `skills/`, `agents/`,
-`commands/` and `lib/` is present under both names.
+**Artifacts that do not exist here.** Everything else in stride-lite's `skills/`,
+`agents/`, `commands/` and `lib/` has its counterpart here, some of it under another name.
 
 | Missing | What stride-lite uses it for | Consequence here |
 |---|---|---|
@@ -593,7 +604,7 @@ OpenCode finds those files, loads the plugin or lets its agents do their work.
 `bun run test:host` can. It installs the plugin with `install.sh` into temporary
 projects and home folders, starts OpenCode 1.19.6 and OpenCode 2.6.7, and works
 the commands and a made-up goal with a scripted model on 127.0.0.1. It takes
-about 100 seconds once the downloads are there, and it is not part of `bun test`.
+two to three minutes once the downloads are there, and it is not part of `bun test`.
 
 - **It needs** Bun, git, curl, bash, zsh and ps, with unzip and lsof on macOS or
   tar on Linux.

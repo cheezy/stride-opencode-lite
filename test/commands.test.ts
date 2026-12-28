@@ -10,10 +10,9 @@ import { MAX_TAIL_BYTES, TAIL_LINES } from "../src/hook-exec";
  * Static shape checks for the three commands.
  *
  * As with the agent and skill checks, these are markdown files with no runtime
- * here, so every assertion is a shape check. What this CANNOT establish, and
- * what stays a known gap in AGENTS.md: that OpenCode discovers `commands/`,
- * that these names are invocable, or that activating a skill from a command
- * works at all. That needs a running OpenCode session.
+ * here, so every assertion is a shape check. That OpenCode finds `commands/`,
+ * and that a command by its name activates its skill, is the host test's part
+ * (test/host/).
  *
  * The assertions that matter most are the thin-shell ones. A command that
  * starts holding orchestration has to be kept in sync with a skill that already
@@ -293,9 +292,9 @@ describe("README", () => {
       expect(section).toContain(name);
     }
     // A table row is not an example; require an invocation line per command.
-    expect(readme).toMatch(/^create-goal /m);
-    expect(readme).toMatch(/^create-task /m);
-    expect(readme).toMatch(/^stride-lite-init$/m);
+    expect(readme).toMatch(/^\/create-goal /m);
+    expect(readme).toMatch(/^\/create-task /m);
+    expect(readme).toMatch(/^\/stride-lite-init$/m);
   });
 
   it("states counts that match what is on disk", async () => {

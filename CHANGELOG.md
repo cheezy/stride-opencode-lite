@@ -5,7 +5,49 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.5.0] - 2026-12-28
+
+**In 0.4.0 and earlier, no section of `.stride_lite.md` ever ran** in OpenCode 1.19.6 or
+2.6.7, because neither of them loaded the plugin (D577). OpenCode 1.19.6 said so only in
+its log. A goal could be finished without your checks, such as the tests, ever running.
+
+**Read your `.stride_lite.md` before you update, because its sections will now run.**
+While the workflow works a goal, `before_task`, `after_task` and `after_goal` run your
+commands as they stand there, without asking you. Take out what you no longer want.
+
+**In 0.4.0 and earlier, the explorer and the reviewer could read `.env`** and other files
+with secrets in your project (D579). What an agent reads goes to the provider of your
+model, and both agents write a report into the task file, which you may have committed.
+If you used one of them in a project with secrets, consider replacing those secrets.
+
+Now neither agent can open a `.env` file or `.stride_auth.md` with its `read` tool. **That
+does not hide them completely:** a search can still return a line from them, and a `.env`
+file that git tracks shows in the reviewer's diff when it changed. The README's "Security
+model" lists these and the other gaps.
+
+**To update, follow "Updating the plugin" in the README.** In short:
+
+1. Remove OpenCode's copy of the old release, and in OpenCode 2 use the key `plugins`.
+2. Run `git pull` in your clone and **run the installer again** with `--force`: from
+   each project that has the files, and once more with `--global` if you have a global
+   install. OpenCode never updates these files.
+3. Delete the old files that the installer names as Lite's: three agents and
+   `commands/init.md`. Keep the full plugin's `task-explorer.md` and `task-reviewer.md`,
+   which have the same names. Delete the four old files in `lib/` only if no other
+   plugin uses them.
+4. Restart OpenCode and let the agent run `printenv STRIDE_OPENCODE_LITE_HOOKS_ACTIVE`.
+   It prints the version when the plugin is loaded.
+
+This release was run in OpenCode 1.19.6 and 2.6.7 on macOS, with a scripted model. It was
+not run on Windows or with a real model.
+
+### Fixed — the README's install steps led into the plugin's own clone (W3403)
+
+They said to go into the clone and start the installer there, and a project install goes
+to the folder you are in. So someone who followed them got the files in the clone, and
+none in the project. The steps now start in your project, and so does the hint that the
+installer prints when it is not in a whole clone. The update steps now also say
+to update the clone, and to do both when you have a project and a global install.
 
 ### Fixed — a global install went to a folder that OpenCode may not read, and put unused files in a shared one (D584)
 
@@ -114,14 +156,15 @@ The two blocking sections waited for the activation of skills that do not exist,
 they never ran. A failure of `after_goal` went to the log only, and a model that
 writes files with a patch tool finished a goal without it.
 
-- `before_task` runs when the explorer is started and `after_task` when the reviewer
-  is, in OpenCode 1 and OpenCode 2. **When a command fails, the agent does not start**,
+- While the workflow works a goal, `before_task` runs when the explorer is started and
+  `after_task` when the reviewer is, in OpenCode 1 and OpenCode 2. **When a command fails, the agent does not start**,
   and the model gets the failed command, its exit code and its output. If you filled in
   these sections before, they now run for the first time.
 - `after_goal` also runs when `apply_patch` or `patch` adds the summary to `goal.md`. An
   edit that removes the heading no longer runs it.
 - The reply of that write now says whether `after_goal` passed and, when it failed,
-  which command failed and the end of its output, in at most 2,000 characters.
+  which command failed and the end of its output, in at most 2,000 characters. A
+  write by a Code Mode script of OpenCode 2 gets no such addition.
 - The sections of agents that start at the same time run one after the other.
 
 ### Fixed — the reviewer could not read the changes, and the agents had too many tools (D579)
@@ -163,7 +206,7 @@ agent. The command `init` took the place of OpenCode's own `/init`.
 - The workflow skill no longer describes calls to `hook-diagnostician` and
   `task-enricher`, which are agents of the full plugin and never were Lite's.
 
-### Fixed — neither OpenCode 1 nor OpenCode 2 loaded the plugin (D577)
+### Fixed — neither OpenCode 1.19.6 nor OpenCode 2.6.7 loaded the plugin (D577)
 
 `package.json` named a module with constants and helpers beside the plugin, and
 a function as its default export. OpenCode 1.19.6 refused it with "Plugin export
@@ -171,9 +214,6 @@ is not a function", and OpenCode 2.6.7 loads only a default object. So no sectio
 of `.stride_lite.md` ever ran there. `package.json` now names `src/plugin.ts`,
 whose one export has a part for each version. Both share the same routing and the
 same activation-marker check.
-
-**To update, follow "Updating the plugin" in the README.** OpenCode may keep its
-copy of the old release, and OpenCode 2 needs the key `plugins`, not `plugin`.
 
 - `printenv STRIDE_OPENCODE_LITE_HOOKS_ACTIVE`, run by the agent, prints the
   plugin's version when OpenCode loaded the hooks, and nothing when it did not.

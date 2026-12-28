@@ -150,6 +150,19 @@ describe("package.json", () => {
     expect(released).not.toBeNull();
     expect(released![1]).toBe(pkg.version as string);
   });
+
+  it("every version heading in CHANGELOG.md has a link line at the end of the file where the file keeps them", async () => {
+    const changelog = await Bun.file(join(repoRoot, "CHANGELOG.md")).text();
+    const headings = [...changelog.matchAll(/^## \[(?!Unreleased\])(.*)$/gm)].map((m) => `[${m[1]}`);
+    const versions = headings.map((h) => /^\[(\d+\.\d+\.\d+)\] - \d{4}-\d{2}-\d{2}$/.exec(h)?.[1] ?? `not a version and a date: ${h}`);
+
+    expect(versions.length).toBeGreaterThan(5);
+    expect(versions).toEqual([...new Set(versions)].sort((a, b) => Bun.semver.order(b, a)));
+
+    // This file keeps no link lines. Once it has one, each version needs its own.
+    const linked = [...changelog.matchAll(/^\[(\d+\.\d+\.\d+)\]:/gm)].map((m) => m[1]!);
+    expect(linked).toEqual(linked.length ? versions : []);
+  });
 });
 
 describe("packing", () => {
