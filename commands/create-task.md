@@ -21,24 +21,24 @@ Usage:
 <prompt> [--requirements-dir <path>] [--output-dir <path>]
 ```
 
-Hand the unmodified argument string to the `stride-opencode-lite-create-task` skill. It runs the `lib/parse_args` contract internally to extract:
+Hand the unmodified argument string to the `stride-opencode-lite-create-task` skill. It runs its helper `parse_args` to extract:
 
-- `PROMPT` — the positional argument(s), space-joined
-- `REQUIREMENTS_DIR` — the value of `--requirements-dir <path>`, default `docs/requirements`
-- `OUTPUT_DIR` — the value of `--output-dir <path>`, default `docs/implementation/PENDING`
+- `PROMPT` — the positional argument(s), space-joined; after a lone `--`, every word belongs to it
+- `REQUIREMENTS_DIR` — the value of `--requirements-dir <path>` or `--requirements-dir=<path>`, default `docs/requirements`
+- `OUTPUT_DIR` — the value of `--output-dir <path>` or `--output-dir=<path>`, default `docs/implementation/PENDING`
 
-If `$ARGUMENTS` carries no positional prompt, the skill exits non-zero with a usage line. **Do NOT pre-validate or default the prompt at this layer** — the skill owns that contract, and defaulting here would make the two layers disagree about what an empty invocation means.
+When the prompt is missing, or an option is unknown or has no value, the skill says so in one line, stops and writes nothing. **Do NOT pre-validate or default the prompt at this layer** — the skill owns that contract, and defaulting here would make the two layers disagree about what an empty invocation means.
 
 ### Step 2: Activate the `stride-opencode-lite-create-task` skill
 
 Activate the skill and pass `$ARGUMENTS` through verbatim.
 The skill walks every flow step documented in `skills/stride-opencode-lite-create-task/SKILL.md`:
 
-1. `lib/parse_args` — extract the prompt and both flags
-2. `lib/load_requirements_dir` — read the requirements directory, non-fatal when missing
+1. `parse_args` — extract the prompt and both flags
+2. `load_requirements_dir` — read the requirements directory, non-fatal when missing
 3. Start the agent `stride-opencode-lite-create-decomposer` with a tool call, in `mode=task`
-4. `lib/slugify` — normalise the task title
-5. `lib/resolve_output_path` with `kind=file` — produce a unique `<output-dir>/tasks/<slug>.md`
+4. `slugify` — normalise the task title
+5. `resolve_output_path` with `kind=file` — produce a unique `<output-dir>/tasks/<slug>.md`
 6. Render and write the task file
 7. Print the final file path
 
@@ -59,7 +59,7 @@ With both defaults the task file lands at `docs/implementation/PENDING/tasks/<sl
 
 ## What this command does NOT do
 
-- **No business logic in this file.** Decomposition, validation, slugification, path resolution and rendering all happen in the skill and the `lib/` helpers it invokes. A command that starts making decisions is a command that has to be kept in sync with a skill that already makes them.
+- **No business logic in this file.** Decomposition, validation, slugification, path resolution and rendering all happen in the skill and the helpers it holds. A command that starts making decisions is a command that has to be kept in sync with a skill that already makes them.
 - **Never POSTs to any API.** The output is markdown on disk; any follow-up is the user's choice.
 - **Never overwrites an existing task file.** The `resolve_output_path` contract handles collisions by suffixing `-2`, `-3`, and so on.
 - **Never asks the user mid-flow.** The prompt and the requirements directory are the entire input. If they are thin, the decomposer makes conservative choices and records them in `decomposition_notes`.

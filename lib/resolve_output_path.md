@@ -11,7 +11,7 @@ Pure function that resolves a unique output path under a caller-supplied base di
 | `kind` | enum | yes | One of `dir` (resolve a `<base>/<slug>/` directory) or `file` (resolve a `<base>/<slug>.<ext>` file). |
 | `ext` | string | when `kind=file` | The file extension, no leading dot (e.g. `md`, `json`). Ignored when `kind=dir`. |
 
-**Returns:** the resolved path on stdout, no trailing newline. The path is guaranteed to NOT exist at the moment of return.
+**Returns:** the resolved path on stdout, no trailing newline. The path is guaranteed to NOT exist at the moment of return. A link whose target is gone counts as existing: the write would land where the link leads.
 
 **Exit codes:**
 
@@ -43,6 +43,7 @@ The counter starts at 2 (NOT 1) so that the first collision yields `<slug>-2`, m
 
 - **Do not silently overwrite an existing goal directory.** Always probe and bump the suffix until a free name is found.
 - **Do not hardcode `docs/implementation/PENDING` inside the resolver.** Pass it in via `base_dir` so `--output-dir` works.
+- **Do not probe with `[ -e ]` alone.** It follows a link, so a link whose target is gone looks like a free name. Test `[ -L ]` too.
 - **Do not iterate without an upper bound.** A symlink loop or a filesystem with millions of suffixed siblings can spin forever. Cap at 1000 and exit 2 if exceeded.
 - **Do not interpret `base_dir` as an absolute path on Windows by accident.** Bash treats `C:/...` as a relative path under `C`. Either reject absolute Windows paths in `parse_args`, or document that callers must use POSIX paths.
 
@@ -50,17 +51,15 @@ The counter starts at 2 (NOT 1) so that the first collision yields `<slug>-2`, m
 
 ```bash
 resolve_output_path() {
-  local base_dir="${1:-}"
-  local slug="${2:-}"
-  local kind="${3:-}"
-  local ext="${4:-}"
+  local base_dir="${1:-}" slug="${2:-}" kind="${3:-}" ext="${4:-}"
+  local stripped suffix="" candidate n=1
 
   if [ -z "$base_dir" ] || [ -z "$slug" ] || [ -z "$kind" ]; then
     echo "resolve_output_path: usage: resolve_output_path <base_dir> <slug> <dir|file> [<ext>]" >&2
     return 1
   fi
   if [ "$kind" != "dir" ] && [ "$kind" != "file" ]; then
-    echo "resolve_output_path: kind must be 'dir' or 'file', got '$kind'" >&2
+    printf "resolve_output_path: kind must be 'dir' or 'file', got '%s'\n" "$kind" >&2
     return 1
   fi
   if [ "$kind" = "file" ] && [ -z "$ext" ]; then
@@ -68,35 +67,20 @@ resolve_output_path() {
     return 1
   fi
 
-  local stripped="${base_dir%/}"
-  local candidate
-  if [ "$kind" = "dir" ]; then
-    candidate="${stripped}/${slug}"
-  else
-    candidate="${stripped}/${slug}.${ext}"
-  fi
-  if [ ! -e "$candidate" ]; then
-    printf '%s' "$candidate"
-    return 0
-  fi
-
-  local n=2
-  while :; do
-    if [ "$kind" = "dir" ]; then
-      candidate="${stripped}/${slug}-${n}"
-    else
-      candidate="${stripped}/${slug}-${n}.${ext}"
-    fi
-    if [ ! -e "$candidate" ]; then
+  stripped="${base_dir%/}"
+  while [ "$n" -le 1000 ]; do
+    if [ "$n" -gt 1 ]; then suffix="-$n"; fi
+    candidate="$stripped/$slug$suffix"
+    if [ "$kind" = "file" ]; then candidate="$candidate.$ext"; fi
+    # -e follows a link, so a link whose target is gone needs the second check.
+    if [ ! -e "$candidate" ] && [ ! -L "$candidate" ]; then
       printf '%s' "$candidate"
       return 0
     fi
-    n=$(( n + 1 ))
-    if [ "$n" -gt 1000 ]; then
-      echo "resolve_output_path: refusing to scan past -1000 collisions" >&2
-      return 2
-    fi
+    n=$((n + 1))
   done
+  echo "resolve_output_path: refusing to scan past -1000 collisions" >&2
+  return 2
 }
 ```
 
@@ -127,4 +111,4 @@ resolve_output_path /tmp/scratch quick-test dir
 - **`base_dir` is a symlink to a directory** — supported. The probe follows the symlink. Race condition: if the symlink is swapped between probe and create, the caller's write may land somewhere unexpected. Acceptable for the threat model.
 - **Slug contains an extension-like suffix** — e.g. `slug=add.md`, `kind=file`, `ext=md` yields `add.md.md`. This is correct; the caller should not pass a slug containing a dot when `kind=file`.
 - **More than 1000 collisions** — exit 2 with `"refusing to scan past -1000 collisions"` on stderr. Indicates either a runaway script or a deliberately adversarial filesystem; callers should surface the error rather than retry.
-- **`slug` is the empty string** — undefined behavior. Callers MUST validate via `slugify` first; the resolver does not re-validate.
+- **`slug` is the empty string** — a usage error, exit 1. `slugify` never gives an empty name.

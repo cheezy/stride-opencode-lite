@@ -1,37 +1,44 @@
 # parse_args
 
-Pure function that extracts the user prompt, the `--requirements-dir` flag, and the `--output-dir` flag from the argv supplied to a surface skill. Returns three sourceable assignment lines on stdout (`PROMPT=...`, `REQUIREMENTS_DIR=...`, `OUTPUT_DIR=...`) so callers can `eval` or `source <(...)` the result without further parsing. Defaults follow the contract: `--requirements-dir` defaults to `docs/requirements` and `--output-dir` defaults to `docs/implementation/PENDING`. Pattern mirrors the `while/case` arg-parsing loop in `stride-ideation/lib/run_smoke_test.sh`.
+Pure function that extracts the user prompt, the `--requirements-dir` option, and the `--output-dir` option from the arguments of a creation skill. Prints three assignment lines on stdout (`OUTPUT_DIR=...`, `REQUIREMENTS_DIR=...`, `PROMPT=...`), which the caller evals. `--requirements-dir` defaults to `docs/requirements` and `--output-dir` defaults to `docs/implementation/PENDING`.
 
 ## Contract
 
 | Parameter | Type | Required | Notes |
 |---|---|---|---|
-| `argv` | positional + flagged | yes | Free-form argv as supplied by the surface skill. Positional args concatenate (space-joined) into `PROMPT`; flags are extracted ahead of positionals. |
+| `argv` | positional + options | yes | The words that the person typed, each as one argument. Positional arguments concatenate (space-joined) into `PROMPT`; options may stand before, between and after them. |
 
-**Returns:** three lines on stdout, each `KEY=value` shell-quoted via `printf '%q'`:
+**Returns:** three assignments on stdout, each value in single quotes, and each single quote inside a value written as `'\''`:
 
 ```
-PROMPT=<single-quoted prompt>
-REQUIREMENTS_DIR=<single-quoted path>
-OUTPUT_DIR=<single-quoted path>
+OUTPUT_DIR='<path>'
+REQUIREMENTS_DIR='<path>'
+PROMPT='<prompt>'
 ```
 
-Callers source the result:
+`PROMPT` comes last, since it is the only one that is likely to be long or to have several lines. The quoting is written out in the helper: `printf '%q'` gives other text in each shell.
+
+Callers keep the exit code apart from the eval, since `eval "$(parse_args "$@")"` runs on after a refusal. They set `LC_ALL=C` before the first line with a value: in a locale such as `ja_JP.eucJP`, bash takes some bytes and the quote behind them as one letter, and what follows then stands outside the quotes.
 
 ```bash
-eval "$(parse_args "$@")"
+LC_ALL=C
+set -- "$@"              # → in a skill, the typed words stand here
+ASSIGNMENTS="$(parse_args "$@")" || exit 1
+eval "$ASSIGNMENTS"
 echo "$PROMPT"           # → the user prompt
-echo "$REQUIREMENTS_DIR" # → resolved requirements directory
-echo "$OUTPUT_DIR"       # → resolved output directory
+echo "$REQUIREMENTS_DIR" # → the requirements directory
+echo "$OUTPUT_DIR"       # → the output directory
 ```
 
 **Exit codes:**
 
 | Code | Meaning |
 |---|---|
-| 0 | argv parsed; three assignments on stdout |
-| 1 | A recognized flag was supplied without a value (e.g. `--requirements-dir` at the end of argv) |
-| 2 | Prompt is empty (no positional args, or all positionals consumed by flag values) |
+| 0 | Arguments parsed; three assignments on stdout |
+| 1 | An option without a value, or an option that the helper does not know |
+| 2 | The prompt is missing or blank |
+
+On 1 and 2 stdout is empty and stderr holds one line that says what is wrong.
 
 ## Recognized flags
 
@@ -40,7 +47,9 @@ echo "$OUTPUT_DIR"       # → resolved output directory
 | `--requirements-dir <path>` | `docs/requirements` | Directory passed to `load_requirements_dir`. May be absolute or relative. Not validated for existence here — `load_requirements_dir` handles missing dirs non-fatally. |
 | `--output-dir <path>` | `docs/implementation/PENDING` | Directory passed to `resolve_output_path` as `base_dir`. May be absolute or relative. Not validated for existence here — callers `mkdir -p` after resolving. |
 
-Flag form: `--name value` only. The fused form `--name=value` is NOT supported (keeps the parser simple; surface skills control their own invocation). Unknown flags are passed through to the prompt — they become part of the positional concatenation — so users typing prose containing a literal `--` token are not silently swallowed.
+Both forms work: `--name value` and `--name=value`. A value may not be empty and may not start with a dash, so a forgotten value never swallows the next option; write `./-name` for a folder whose name starts with a dash. A leading `~/` becomes the home folder, since quoting keeps the shell from doing that.
+
+Any other word that starts with a dash and a further character is refused, so a mistyped option never ends up in the prompt while its default is used. A lone `--` ends the options: everything after it is prompt text. A lone `-` is prompt text, and so is an argument that starts with a dash and a space.
 
 ## Defaults
 
@@ -55,10 +64,13 @@ Why these specific defaults are non-negotiable:
 
 - **Do not default `--requirements-dir` to anything other than `docs/requirements`.** Cross-skill contract.
 - **Do not default `--output-dir` to anything other than `docs/implementation/PENDING`.** Same contract.
-- **Do not consume the prompt as a flag value if the user puts the flag first.** The parser must peek at the next token before consuming.
-- **Do not silently drop unknown flags.** Either treat them as part of the prompt (current contract) or exit non-zero — but never delete them.
-- **Do not assume `bash`-only shell.** Use `[ ... ]` not `[[ ... ]]` where portable. The surface skills invoke this via `bash -c '. lib/parse_args.sh; parse_args "$@"' _ "$@"`; the leading `_` is the conventional `$0` placeholder.
-- **Do not interpret the prompt.** Concatenation is verbatim; quoting is the caller's responsibility.
+- **Do not take the next option as a value.** `--requirements-dir --output-dir x` is an error, not a folder named `--output-dir`.
+- **Do not put an unknown option into the prompt.** The command would run on with the default folder.
+- **Do not weaken the quoting.** The caller evals the output, and the prompt is free text: a value that can end its quotes runs as a command.
+- **Do not name a variable `path` or `status`, and do not declare one twice.** Both break the helper in zsh, which is the shell that OpenCode uses on a Mac.
+- **Do not write a dollar sign directly followed by a digit; write `${1}`.** OpenCode 1 also offers each skill as a command, and fills such marks in its text with the command's arguments.
+- **Do not interpret the prompt.** Concatenation is verbatim.
+- **Do not search for quotes in the person's locale.** In some locales, such as `ja_JP.SJIS`, zsh takes a single quote and the byte before it as one letter, and the quote would stay as it is. Set `LC_ALL=C` before the search.
 
 ## Reference implementation
 
@@ -66,88 +78,123 @@ Why these specific defaults are non-negotiable:
 parse_args() {
   local requirements_dir="docs/requirements"
   local output_dir="docs/implementation/PENDING"
-  local -a positional=()
+  local prompt="" options="yes" name value quoted
 
   while [ $# -gt 0 ]; do
-    case "$1" in
-      --requirements-dir)
-        if [ $# -lt 2 ]; then
-          echo "parse_args: --requirements-dir requires a value" >&2
-          return 1
-        fi
-        requirements_dir="$2"
-        shift 2
+    if [ "$options" = "no" ]; then
+      prompt="${prompt:+$prompt }${1}"
+      shift
+      continue
+    fi
+    case "${1}" in
+      --)
+        options="no"
+        shift
+        continue
         ;;
-      --output-dir)
-        if [ $# -lt 2 ]; then
-          echo "parse_args: --output-dir requires a value" >&2
-          return 1
-        fi
-        output_dir="$2"
-        shift 2
-        ;;
-      *)
-        positional+=("$1")
+      --requirements-dir=* | --output-dir=*)
+        name="${1%%=*}"
+        value="${1#*=}"
         shift
         ;;
+      --requirements-dir | --output-dir)
+        name="${1}"
+        value="${2:-}"
+        shift
+        if [ $# -gt 0 ]; then shift; fi
+        ;;
+      -[![:space:]]*)
+        printf 'parse_args: unknown option: %s (put -- before prompt text that starts with a dash)\n' "${1%%[[:space:]]*}" >&2
+        return 1
+        ;;
+      *)
+        prompt="${prompt:+$prompt }${1}"
+        shift
+        continue
+        ;;
+    esac
+    case "$value" in
+      "" | -*)
+        printf 'parse_args: %s requires a value\n' "$name" >&2
+        return 1
+        ;;
+      "~/"*) value="$HOME/${value#??}" ;;
+    esac
+    case "$name" in
+      --requirements-dir) requirements_dir="$value" ;;
+      --output-dir) output_dir="$value" ;;
     esac
   done
 
-  local prompt=""
-  if [ "${#positional[@]}" -gt 0 ]; then
-    prompt="${positional[*]}"
-  fi
+  case "$prompt" in
+    *[![:space:]]*) ;;
+    *)
+      echo "parse_args: prompt is required (supply at least one positional argument)" >&2
+      return 2
+      ;;
+  esac
 
-  if [ -z "$prompt" ]; then
-    echo "parse_args: prompt is required (supply at least one positional argument)" >&2
-    return 2
-  fi
-
-  printf 'PROMPT=%q\n' "$prompt"
-  printf 'REQUIREMENTS_DIR=%q\n' "$requirements_dir"
-  printf 'OUTPUT_DIR=%q\n' "$output_dir"
+  # The caller evals these lines, so each value stands in single quotes, and
+  # each single quote in it is written so that it cannot end them. The search is
+  # by bytes: in some locales zsh takes a quote and the byte before it as one letter.
+  local LC_ALL=C
+  for name in OUTPUT_DIR REQUIREMENTS_DIR PROMPT; do
+    case "$name" in
+      PROMPT) value="$prompt" ;;
+      REQUIREMENTS_DIR) value="$requirements_dir" ;;
+      OUTPUT_DIR) value="$output_dir" ;;
+    esac
+    quoted=""
+    while :; do
+      case "$value" in
+        *"'"*)
+          quoted="$quoted${value%%"'"*}'\\''"
+          value="${value#*"'"}"
+          ;;
+        *) break ;;
+      esac
+    done
+    printf "%s='%s'\n" "$name" "$quoted$value"
+  done
 }
 ```
 
 ## Examples
 
-**Prompt only — both flags default:**
+**Prompt only — defaults apply:**
 
 ```bash
-parse_args "Add real-time notifications"
-# PROMPT=Add\ real-time\ notifications
-# REQUIREMENTS_DIR=docs/requirements
-# OUTPUT_DIR=docs/implementation/PENDING
+parse_args "Add real-time notifications for board comments"
+# OUTPUT_DIR='docs/implementation/PENDING'
+# REQUIREMENTS_DIR='docs/requirements'
+# PROMPT='Add real-time notifications for board comments'
 ```
 
-**Prompt + `--requirements-dir` override:**
+**Both forms, with options between the words of the prompt:**
 
 ```bash
-parse_args --requirements-dir /tmp/reqs "Add notifs"
-# PROMPT=Add\ notifs
-# REQUIREMENTS_DIR=/tmp/reqs
-# OUTPUT_DIR=docs/implementation/PENDING
+parse_args --output-dir=/tmp/out "Refactor" --requirements-dir /tmp/r "the auth"
+# OUTPUT_DIR='/tmp/out'
+# REQUIREMENTS_DIR='/tmp/r'
+# PROMPT='Refactor the auth'
 ```
 
-**Prompt + `--output-dir` override:**
+**A quote in the prompt:**
 
 ```bash
-parse_args "Add notifs" --output-dir build/goals
-# PROMPT=Add\ notifs
-# REQUIREMENTS_DIR=docs/requirements
-# OUTPUT_DIR=build/goals
+parse_args "Fix Bob's login"
+# PROMPT='Fix Bob'\''s login'
 ```
 
-**Both flags + multi-word prompt with flags interspersed:**
+**Prompt text that starts with a dash:**
 
 ```bash
-parse_args --output-dir /tmp/out "Refactor" --requirements-dir /tmp/r "the auth"
-# PROMPT=Refactor\ the\ auth
-# REQUIREMENTS_DIR=/tmp/r
-# OUTPUT_DIR=/tmp/out
+parse_args --output-dir build -- --force should ask first
+# OUTPUT_DIR='build'
+# PROMPT='--force should ask first'
 ```
 
-**Empty argv:**
+**No prompt:**
 
 ```bash
 parse_args
@@ -155,7 +202,7 @@ parse_args
 # exit:   2
 ```
 
-**Flag without value:**
+**An option without a value:**
 
 ```bash
 parse_args "Add notifs" --requirements-dir
@@ -163,31 +210,19 @@ parse_args "Add notifs" --requirements-dir
 # exit:   1
 ```
 
-**Absolute `--output-dir`:**
+**An unknown option:**
 
 ```bash
-parse_args "Quick test" --output-dir /tmp/scratch
-# PROMPT=Quick\ test
-# REQUIREMENTS_DIR=docs/requirements
-# OUTPUT_DIR=/tmp/scratch
+parse_args "Add notifs" --output build
+# stderr: parse_args: unknown option: --output (put -- before prompt text that starts with a dash)
+# exit:   1
 ```
-
-**`--output-dir` pointing at a path that does not yet exist:**
-
-```bash
-parse_args "Quick test" --output-dir docs/2026Q4/goals
-# PROMPT=Quick\ test
-# REQUIREMENTS_DIR=docs/requirements
-# OUTPUT_DIR=docs/2026Q4/goals
-```
-
-`parse_args` does not validate that the directory exists; `resolve_output_path` will `mkdir -p` upstream of writing.
 
 ## Edge cases
 
-- **Flag appears multiple times** — the LAST occurrence wins. Earlier occurrences are silently overwritten. This matches the conventional shell expectation for repeated flags.
-- **Prompt is the literal string `--`** — treated as a positional argument (a one-character prompt). The parser does not implement the `--` "end of options" convention; surface skills do not need it.
-- **`--requirements-dir ""`** (empty-string value) — accepted; `load_requirements_dir` will then log "directory not found: " and return empty stdout. Non-fatal, intentional.
-- **`--output-dir ""`** — accepted; `resolve_output_path` will then probe paths starting with `/` (because `${empty%/}/${slug}` yields `/${slug}`). Surface skills should reject this case before calling `resolve_output_path` if they care.
-- **Prompt contains characters that need quoting** — `printf '%q'` produces a shell-safe encoding (e.g. `it's` becomes `it\'s`). Callers using `eval "$(parse_args ...)"` get the correctly-quoted value.
-- **Prompt contains a newline** — preserved by `printf '%q'` as `$'\n'`-style escaping. Callers receive the prompt verbatim after sourcing.
+- **An option appears more than once** — the last one wins.
+- **`--requirements-dir ""` and `--output-dir=`** — refused like a missing value.
+- **A prompt of spaces only** — refused like a missing prompt.
+- **A prompt with quotes, dollar signs, backquotes or line breaks** — comes back unchanged after the eval, and nothing in it runs.
+- **An unknown option with a value** — the message names the option's first word, up to a space.
+- **`~` or `~name` in a value** — only a leading `~/` is replaced; the others stay as written.

@@ -935,15 +935,70 @@ describe("a case", () => {
     expect(wrong("hk-explores", { project, agents: [worked(REVIEWER), worked("explorer")] })).toHaveLength(1);
   });
 
-  test("of the helpers is wrong for an option taken, requirements not read or read in another way, and yq", () => {
-    const steps = (text: string, unknown: string, loaded: string) => [text, unknown, loaded].map((result) => ({ action: { do: "skill", name: "" } as Action, result }));
-    const [text, loaded] = ["```bash\nslugify x\n```\n", "first need\nsecond need\nboth the same\n"];
-    expect(wrong("hk-helpers", { steps: steps(text, "unknown option", loaded) })).toEqual([]);
-    expect(wrong("hk-helpers", { steps: steps(text, "it went on", loaded) })).toEqual(["an option that /create-goal does not know does not stop it"]);
-    expect(wrong("hk-helpers", { steps: steps(text, "", loaded.replace("second need", "")) })[0]).toStartWith("the requirements were not read: ");
-    expect(wrong("hk-helpers", { steps: steps(text, "", loaded.replace("both", "not")) })).toEqual(["the requirements are read differently in zsh"]);
-    expect(wrong("hk-helpers", { steps: steps("```bash\nyq '.a' x\n```\n", "", loaded) })).toEqual(["/create-goal needs yq"]);
-    expect(wrong("hk-helpers", { steps: steps("It needs no yq at all.\n", "", loaded) })).toEqual([]);
+  test("of a creation is wrong for other files, a changed request, a command that ran from the title and another shell", () => {
+    const NAME = `bob-s-news-board-touch-ran-touch-ran-${"long-".repeat(7)}lon`;
+    const prompt = "prompt: Add Bob's board news hk\n=== a.md ===\n\nThe first need of 'Bob'.\n";
+    const said = (shell: string): Playing["steps"] => [{ action: { do: "shell", command: "" }, result: `${shell}\n` }];
+    for (const [key, shell, names] of [
+      ["hk-ends-bash", "bash", [`${NAME}/goal.md`, `${NAME}/task1.md`]],
+      ["hk-ends-zsh", "zsh", [`${NAME}/goal.md`, `${NAME}/task1.md`]],
+      ["hk-ends-task", "zsh", [`tasks/${NAME}.md`]],
+    ] as const) {
+      const project = join(files, key);
+      for (const name of names) {
+        mkdirSync(dirname(join(project, "my out", name)), { recursive: true });
+        writeFileSync(join(project, "my out", name), "");
+      }
+      const judged = (more: Partial<Playing> & Partial<Left> = {}) => wrong(key, { project, agents: [worked("x", { prompt })], steps: said(shell), ...more });
+      expect(judged()).toEqual([]);
+      expect(judged({ steps: said("") })).toEqual([`the commands did not run in ${shell}`]);
+      const other = ["the prompt or the requirements did not reach the agent as they were written"];
+      expect(judged({ agents: [] })).toEqual(other);
+      expect(judged({ agents: [worked("x", { prompt: prompt.replace("Bob's board", "Bob board") })] })).toEqual(other);
+      expect(judged({ agents: [worked("x", { prompt: prompt.replace("'Bob'", "Bob") })] })).toEqual(other);
+      writeFileSync(join(project, "ran"), "");
+      expect(judged()).toEqual(["a command in the title ran"]);
+      mkdirSync(join(project, "docs/implementation"), { recursive: true });
+      expect(judged()).toEqual(["it wrote into the default folder too", "a command in the title ran"]);
+      writeFileSync(join(project, "my out/other.md"), "");
+      expect(judged()[0]).toStartWith("the files: expected ");
+    }
+  });
+
+  test("of a refusal is wrong without the option's name, for an agent that started and for a file", () => {
+    const project = join(files, "refusal");
+    const said = (result: string): Playing["steps"] => [{ action: { do: "shell", command: "" }, result }];
+    const steps = said("parse_args: unknown option: --output (put --");
+    expect(wrong("hk-unknown", { project, steps })).toEqual([]);
+    expect(wrong("hk-unknown", { project, steps: said("it went on") })).toEqual(["it does not say which option it does not know"]);
+    expect(wrong("hk-unknown", { project, steps, agents: [worked("x")] })).toHaveLength(1);
+    for (const folder of ["docs/a", "made-up"]) {
+      mkdirSync(join(project, folder), { recursive: true });
+      expect(wrong("hk-unknown", { project, steps })).toEqual([]);
+      writeFileSync(join(project, folder, "goal.md"), "");
+      expect(wrong("hk-unknown", { project, steps })[0]).toStartWith("the files: expected ");
+      rmSync(join(project, folder, "goal.md"));
+    }
+  });
+
+  test("a creation takes each value from what the block before it printed, and ends at a refusal", () => {
+    const text = skillText("stride-opencode-lite-create-goal");
+    const project = join(files, "follows");
+    const answer = (first: string, second = "GOAL_DIR=my out/x") => (action: Action) => {
+      if (action.do === "write") {
+        mkdirSync(dirname(action.path), { recursive: true });
+        writeFileSync(action.path, action.content);
+      }
+      if (action.do !== "shell") return action.do === "skill" ? text : "the agent came to its end";
+      return action.command.includes("parse_args") ? first : second;
+    };
+    const read = "OUTPUT_DIR='my '\\''out'\nREQUIREMENTS_DIR='n'\nPROMPT='Bob'\\''s'\n\nRequirements:\n\n=== a ===\n";
+    const actions = follow("hk-ends-bash", "V1", answer(read));
+    expect(actions.flatMap((action) => (action.do === "agent" ? [action.prompt] : []))[0]).toContain("prompt: Bob's\n\nrequirements_text:\nRequirements:\n\n=== a ===\n");
+    expect(actions.flatMap((action) => (action.do === "shell" ? [action.command] : []))[2]).toContain("\nOUTPUT_DIR='my '\\''out'\n");
+    expect(actions.flatMap((action) => (action.do === "write" ? [action.path.slice(-15)] : [])).slice(1)).toEqual(["out/x/goal.md", "ut/x/task1.md"].map((end) => expect.stringContaining(end)));
+    expect(follow("hk-ends-bash", "V1", answer("parse_args: no")).map((action) => action.do)).toEqual(["shell", "write", "skill", "shell"]);
+    expect(() => follow("hk-ends-bash", "V1", answer(read, "resolve_output_path: no"))).toThrow("the second block gave no path");
   });
 
   test("takes a block from a text without its list's indentation, and only when one holds the marker", () => {
@@ -1106,7 +1161,7 @@ describe("a run", () => {
     expect(passed).toBe(false);
     expect(output).toContain("OpenCode did not start its server within its time limit and was stopped");
     expect(output).toContain("The host test FAILED");
-    expect(output).not.toContain("known ");
+    expect(output).not.toMatch(/^known /m);
     // Three processes of each version's server.
     expect(pids()).toHaveLength(6);
     expect(pids().filter(alive)).toEqual([]);
@@ -1157,7 +1212,7 @@ describe("a run", () => {
         for (const name of [CHECKS.lists(host, install), ...casesOf(install).map((tested) => CHECKS.works(host, tested))]) expect(output).toContain(`FAIL   ${name}`);
       }
     }
-    expect(output).not.toContain("known ");
+    expect(output).not.toMatch(/^known /m);
   });
 
   test("a server that cannot be started fails its checks with the reason, and the others are still made", async () => {

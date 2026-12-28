@@ -6,10 +6,11 @@ import { join } from "node:path";
 /**
  * Executable checks for `lib/load_requirements_dir.md`'s containment control.
  *
- * The helpers in `lib/` are markdown SPECS, not code, and this repository
- * deliberately does not reimplement them — doing so would fork the contract
- * from stride-lite's. So this does not reimplement anything: it EXTRACTS the
- * spec's own normative bash reference implementation and runs it.
+ * The helpers in `lib/` are markdown SPECS, and the creation skills hold the
+ * same functions, which test/helpers.test.ts compares with them. So this does
+ * not reimplement anything: it EXTRACTS the spec's own normative reference
+ * implementation and runs it in bash. test/helpers.test.ts runs all four
+ * helpers in bash and in zsh.
  *
  * It exists because the containment check is the one part of that spec this
  * port owns rather than inherits. stride-lite's version claimed containment it

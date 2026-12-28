@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — /create-goal and /create-task needed files, a program and a shell they often did not have (D582)
+
+The two creation skills pointed at helper files that OpenCode does not load with a
+skill, and asked for `yq` to read a title. In zsh, the shell of most Macs, the
+helper that reads the requirements printed stray lines between the files.
+
+- The skills now hold their four helpers themselves and read no file for them. They
+  need no `yq` and no other program beyond the usual shell tools.
+- Each helper gives the same output in bash and in zsh.
+- **An option that the commands do not know now stops them** with one line that names
+  it, and so do a missing prompt and an option without a value. Nothing is written.
+  Before, an unknown option became part of the prompt. Put `--` before a prompt with a
+  word that starts with a dash.
+- `--output-dir=<path>` and `--requirements-dir=<path>` work like the forms with a space.
+- The name made from a title is one line of at most 80 characters, not counting a
+  file's `.md`. Accented Latin letters
+  keep their plain form, and a title without a Latin letter or a digit gives `goal` or
+  `task`. Before, a line break or a long title gave a name that could not be used, and
+  a title in Japanese stopped the command.
+- A link whose target is gone counts as a used name, also when the workflow archives a
+  goal.
+- The check that keeps links inside the requirements folder now follows each step of a
+  link the way the system does, and works on folder names that end in a line break.
+- The block that archives a goal sets its own values, so it works in a new shell.
+- The blocks set the C locale before their values, since in some locales bash took a
+  letter and the quote behind it as one, and what followed stood outside the quotes.
+- Each skill says which steps share one shell call and which values go on as text,
+  since every call is a new shell. It also tells the model to read the rest of a long
+  requirements text, which OpenCode shows only in part.
+- `/stride-lite-init` did not refuse to replace an existing `.stride_lite.md` when the
+  model ran its check without setting a variable first. It now does.
+
 ### Fixed — the skills told the model to start an agent by writing its name (D581)
 
 A name with `@` starts an agent when a person types it. In a model's own text it stays

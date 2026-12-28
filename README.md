@@ -169,10 +169,9 @@ for these directories. The first match wins per skill or agent name.
 | Agents | `.opencode/agents/<name>.md` | `~/.config/opencode/agents/<name>.md` |
 | Commands | `.opencode/commands/<name>.md` | `~/.config/opencode/commands/<name>.md` |
 
-The `lib/` specs are copied to `<config-dir>/lib/` because the skills reference
-them by relative path. That is **not** an OpenCode discovery path, and whether
-the reference resolves from there in a live session is untested — see the Known
-gaps in [AGENTS.md](AGENTS.md).
+The `lib/` specs are copied to `<config-dir>/lib/` too. They are documentation:
+the two creation skills hold their shell helpers themselves, so nothing reads
+that folder while a command runs.
 
 **A note on names.** Every skill and agent of this plugin has a name that starts
 with `stride-opencode-lite-`, and its init command is `/stride-lite-init`. So it
@@ -323,9 +322,28 @@ docs/implementation/PENDING/
     fix-the-login-button-label.md
 ```
 
-Both create commands default `--requirements-dir` to `docs/requirements` and
-`--output-dir` to `docs/implementation/PENDING`. A name collision never
-overwrites: the resolver suffixes `-2`, `-3` and so on. When the workflow skill
+Both create commands take these options, before, between or after the words of
+the prompt:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--requirements-dir <path>` | `docs/requirements` | The folder whose text files go to the decomposer. A missing folder is no error. |
+| `--output-dir <path>` | `docs/implementation/PENDING` | The folder the files are written below. |
+| `--` | | Everything after it belongs to the prompt, also when it starts with a dash. |
+
+`--output-dir=<path>` is the same as `--output-dir <path>`. A missing prompt, an
+option that the command does not know and an option without a value each stop the
+command with one line that says so, and it writes nothing. So put `--` before a
+prompt with a word that starts with a dash.
+
+The name of a goal's folder or a task's file comes from its title: small letters
+and digits with dashes between them, accents dropped, at most 80 characters with
+its suffix, not counting a file's `.md`. A title with none of these, such as one in Japanese, gives `goal` or
+`task`. A name collision never overwrites: the resolver suffixes `-2`, `-3` and
+so on. The commands need no program beyond the usual shell tools, and work in
+bash and in zsh.
+
+When the workflow skill
 finishes driving a goal it moves the directory from `PENDING/` to
 `IMPLEMENTED/`, preferring `git mv` so the history follows.
 

@@ -180,9 +180,9 @@ Both inputs come from the active task file's own rendered markdown — see [Read
 Read the rows top to bottom and take the first that matches.
 
 <!-- canon:decision-matrix-authority v1 -->
-**This table is normative on its own in this port.** stride-lite backs it with `lib/select_workflow_branch.md`, a reference implementation its smoke suite diffs the table against; that helper is not ported here, so there is no second copy to drift from and nothing to diff. Read the rows and apply them. If you are looking for the helper because this paragraph used to promise it, see the Known gaps in `AGENTS.md`.
+**This table is normative on its own in this port.** stride-lite backs it with a reference implementation its smoke suite diffs the table against; that helper is not ported here, so there is no second copy to drift from and nothing to diff. Read the rows and apply them. If you are looking for the helper because this paragraph used to promise it, see the Known gaps in `AGENTS.md`.
 
-**Resolve the branch by reading the task file in context.** The `## Bash scope` section below sanctions no helper invocation for this, and that is deliberate twice over: no such helper ships here, and even where one does the workflow already has the file open, so a shell-out would widen the scope for something you can read directly. This is the same arrangement as `lib/resolve_output_path.md`, which Step 8's archive move hand-mirrors rather than sources.
+**Resolve the branch by reading the task file in context.** The `## Bash scope` section below sanctions no helper invocation for this, and that is deliberate twice over: no such helper ships here, and even where one does the workflow already has the file open, so a shell-out would widen the scope for something you can read directly. This is the same arrangement as the creation skills' `resolve_output_path`, which Step 8's archive move hand-mirrors rather than runs.
 
 **Canon-governed — the matrix rows above and the paragraphs below belong to entry `row-precedence`, not to `decision-matrix-authority`.** Both entries live in `stride/docs/port-canon.md` and both are anchored above, but they govern different things. Changing a row, or changing what these paragraphs record about this port's row shape, is a `row-precedence` substance change — its `applies_to` reason for this port quotes them. The `decision-matrix-authority` anchor governs only the statement that this table is the sole decision point.
 
@@ -846,13 +846,15 @@ The gap is recorded rather than closed. The canon carries this port's row as `no
      - **After-goal-failure guard.** If the reply said that `after_goal` failed, do NOT move the directory. Leave it in `PENDING/` so the user can inspect the failure and re-trigger. A clean no-op (no `after_goal` section, missing `.stride_lite.md`, empty fenced block) is NOT a failure — proceed with the move.
      - **Non-`/PENDING/` path.** If `goal_directory_path` (after stripping the trailing slash) does not contain `/PENDING/` as a directory segment — for example, the user passed a custom `--output-dir` to the `stride-opencode-lite-create-goal` skill and the goal lives at `docs/custom-archive/<slug>/` — log a warning to stderr (`stride-opencode-lite-workflow: goal directory not under PENDING — skipping move; you can move it manually to your archive location`) and skip the move. Do NOT fail the workflow.
      - **Move tool selection.** Try `git mv` first when (a) `git rev-parse --is-inside-work-tree` succeeds and (b) `git ls-files "$goal_path"` returns a non-empty list (the goal directory's files are tracked). This preserves rename history. Otherwise fall back to plain `mv`.
-     - **Collision suffixing.** If the target `IMPLEMENTED/<slug>/` already exists, suffix the destination with `-2`, `-3`, ... up to a 1000-iteration cap, mirroring `lib/resolve_output_path.md`'s semantics exactly (start at `n=2`, probe with `[ ! -e "$candidate" ]`, never overwrite, cap exhaustion emits a stderr warning and skips the move). Never overwrite an existing IMPLEMENTED entry.
+     - **Collision suffixing.** If the target `IMPLEMENTED/<slug>/` already exists, suffix the destination with `-2`, `-3`, ... up to a 1000-iteration cap, as the creation skills do for a new goal (start at `n=2`, probe with `[ ! -e "$candidate" ] && [ ! -L "$candidate" ]`, never overwrite, cap exhaustion emits a stderr warning and skips the move). Never overwrite an existing IMPLEMENTED entry.
      - **Filesystem-mv failure.** If `mv` / `git mv` returns non-zero (permissions, disk full, cross-device, etc.), log the error to stderr and skip the move — the goal work is complete, a failed archive is a recovery operation. Do NOT fail the workflow.
 
-     **Reference bash idiom** (use as a template; adapt variable names freely):
+     **The move as one shell call.** Each call is a new shell, so the block sets every value itself. In its second line, put the goal directory in place of `<goal directory>`, in single quotes, with each single quote in it written as `'\''`:
 
      ```bash
-     goal_path="${goal_directory_path%/}"          # strip trailing slash
+     LC_ALL=C                                      # some locales let a letter swallow the quote behind it
+     goal_path=<goal directory>
+     goal_path="${goal_path%/}"                    # strip trailing slash
      slug="${goal_path##*/}"                       # basename = slug
 
      case "$goal_path" in
@@ -861,7 +863,7 @@ The gap is recorded rather than closed. The canon carries this port's row as `no
          impl_base="${pending_parent%/}/IMPLEMENTED"
          candidate="${impl_base}/${slug}"
          n=2
-         while [ -e "$candidate" ]; do
+         while [ -e "$candidate" ] || [ -L "$candidate" ]; do
            candidate="${impl_base}/${slug}-${n}"
            n=$(( n + 1 ))
            if [ "$n" -gt 1000 ]; then

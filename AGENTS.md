@@ -195,7 +195,7 @@ byte-identity promise the fixtures pin. `Copy-Item` only, verified with
 | Path | Holds |
 |---|---|
 | `src/` | The TypeScript plugin: the hook parser, the executor, and one part per OpenCode version. OpenCode loads `plugin.ts`, which must export only the default `{ id, server, setup }`; the shared routing and the OpenCode 1 part are in `index.ts`, the OpenCode 2 part in `v2.ts` |
-| `lib/` | One markdown **spec** per pure helper — normative documentation, not code |
+| `lib/` | One markdown **spec** per pure helper — normative documentation; the creation skills hold the same functions |
 | `skills/` | Skill definitions |
 | `agents/` | Agent definitions |
 | `commands/` | Command definitions |
@@ -206,10 +206,17 @@ byte-identity promise the fixtures pin. `Copy-Item` only, verified with
 
 ## The `lib/` convention
 
-`lib/` holds one markdown **spec** per pure helper — not executable code. Each
-spec is the normative definition of a helper that a runtime then implements.
+`lib/` holds one markdown **spec** per pure helper. Each spec has the helper's
+contract and its reference implementation, a shell function.
 
-Four helpers are ported from stride-lite, and their specs are the contract:
+**A skill never reads a file from `lib/`.** OpenCode loads a skill's own text and
+nothing beside it, and an installed copy of `lib/` is not in the project the
+model works in. So the two creation skills hold the four functions themselves,
+letter for letter, and `test/helpers.test.ts` fails when a copy and its spec
+differ, or when a skill, a command or an agent names one of these files. Change
+the function in the spec and in both skills together.
+
+The names and defaults come from stride-lite. These are the four helpers:
 
 | Helper | Purpose |
 |---|---|
@@ -218,10 +225,27 @@ Four helpers are ported from stride-lite, and their specs are the contract:
 | [`slugify`](lib/slugify.md) | Normalise a free-text prompt into a filesystem-safe slug |
 | [`resolve_output_path`](lib/resolve_output_path.md) | Resolve a non-existent output path, suffixing `-2`, `-3`, … on collision |
 
+### What a helper has to work in
+
+OpenCode runs a skill's commands in the user's own shell, so each function gives
+the same output and exit code in bash 3.2 (the one macOS has), in a current bash
+and in zsh. `test/helpers.test.ts` runs the skills' copies in each of these that
+it finds and names a missing one as skipped. The traps it covers:
+
+- In zsh, `local x` prints a variable that already has a value. Declare each
+  variable once, before the loop.
+- zsh keeps some names for itself, `path`, `status` and `PROMPT` among them. Do
+  not use the first two, and never unset `PROMPT`.
+- A dollar sign right before a digit is `${1}`, never the short form: OpenCode 1
+  also offers a skill as a command and fills such marks with its arguments.
+- A person's alias can replace a program. Call programs with `command`.
+- Every shell call is a new shell. A block that uses a helper holds it, and a
+  later block gets a value as text.
+
 ### Transliterate without renaming
 
 **The reference implementations in these specs are normative.** A runtime that
-needs an executable helper transliterates the bash from the spec **without
+needs another copy transliterates the function from the spec **without
 renaming functions or changing exit-code semantics**. `parse_args`,
 `load_requirements_dir`, `slugify` and `resolve_output_path` keep those names,
 their stdout contracts, and their exit codes wherever they are implemented — a
@@ -238,7 +262,9 @@ requirements directory and `docs/implementation/PENDING` for the output base.
    trailing-newline behaviour — alongside an exit-codes table.
 3. Keep helpers **pure**: no global state, no network, no directory creation.
 4. Write errors to stderr, prefixed `<helper_name>: <reason>`.
-5. Update the repository layout notes in this file.
+5. Copy the function into each skill that uses it, and add it to `HELPERS` in
+   `test/helpers.test.ts` with tests that run it in every shell.
+6. Update the repository layout notes in this file.
 
 ## Agents
 
@@ -495,10 +521,6 @@ command. Both stages have negative controls, in-script and in the wrapper.
   directory created by stride-lite through this port's workflow, and one created
   here through stride-lite's, is what would show the promise holds in practice.
   The fixtures assert it; nothing has exercised it.
-- **`lib/` placement is asserted, not known.** The installers copy `lib/` to
-  `<config-dir>/lib/` because the skills reference those specs by relative path,
-  but that is not an OpenCode discovery path and nothing here establishes that
-  the reference resolves from there in a live session.
 - **A fixture that is byte-identical but semantically stale is undetectable
   here.** If both ports drift together, every pin still passes. No offline check
   can see this — it needs a human noticing the corpus no longer reflects what the
@@ -591,8 +613,15 @@ window bounds — an existing marker is never taken as evidence of a live sessio
 
 ### Deliberate divergence from stride-lite
 
-`lib/load_requirements_dir.md` is **not** byte-identical to its stride-lite
-source, and that is intentional.
+The four specs in `lib/` are **not** byte-identical to their stride-lite sources,
+and that is intentional. `parse_args`, `slugify` and `resolve_output_path` keep
+stride-lite's names and defaults, but work in zsh as well, take `--name=value` and
+`--`, make a short name on one line from any title that is not empty, and take a link
+without a target for a used name. So some exit codes differ. `parse_args` gives 1 for an
+unknown option and for an option value that is empty or starts with a dash, and 2 for a
+prompt of blanks only, where stride-lite gives 0. `slugify` gives 0 and a fallback name
+for a title without a usable letter, where stride-lite gives 1.
+`load_requirements_dir` differs for a reason of its own.
 
 The source spec claimed that `find -L` "follows symlinks for regular files, but
 symlinked directories are NOT followed beyond the first level — this caps the
@@ -607,7 +636,8 @@ This port therefore:
 
 - states what `find -L` actually does, rather than what the source claimed;
 - adds a **containment check** that resolves each candidate — including a
-  symlinked final component, up to **8 hops** — and skips anything landing
+  symlinked final component, up to **8 hops**, and the real folder before each hop,
+  since the system takes a `..` in a link's target from there — and skips anything landing
   outside the resolved directory. A chain still unresolved at the cap is skipped
   outright rather than measured, because a partially-resolved path can sit
   inside the directory while the kernel follows the rest out of it. The cap is
@@ -618,8 +648,7 @@ This port therefore:
   they are: a readable separator that file content can forge, with the assembled
   block called out as untrusted data.
 
-**stride-lite carries the same defect and should be fixed at the source, after
-which this file and the byte-identity check should be reconciled.**
+**stride-lite carries the same defect and should be fixed at the source.**
 
 **A second, smaller divergence: the agents carry a secrets instruction the
 sources do not.** Security requires all three agents be told never to copy
@@ -631,22 +660,11 @@ in each file's existing rules section, placed away from the Review Report's JSON
 block so the structured keys stay untouched. stride-lite should gain the same
 instruction at source.
 
-**Scoping the byte-identity exemption.** Do **not** blanket-exempt this file —
-that would silently accept any future unintended drift in the one helper that is
-now security-relevant. Exempt exactly these regions, and require byte-identity
-for the rest of the file:
-
-- the symlink bullet in **File selection rules**;
-- the two symlink bullets and the unreadable-directory bullet in **Edge cases**;
-- output-format rule 2 and the two `===`-marker pitfalls;
-- the containment block and the resolved-base lines inside the **reference
-  implementation**.
-
-`test/load_requirements_dir.spec.test.ts` pins the behaviour those regions
-describe, by extracting and running the spec's own bash. It is the check that
-covers what byte-identity no longer can, and it is where a regression in this
-control surfaces. The other three helper specs remain faithful ports and are
-fully in scope for byte-identity.
+**No byte-identity for `lib/`.** The byte-identity promise covers the templates and
+the vendored artifacts, not these specs. What the helpers do is pinned by running
+them: `test/helpers.test.ts` runs the skills' copies, and
+`test/load_requirements_dir.spec.test.ts` the containment check above in the
+spec's own function. A regression in this control surfaces there.
 
 ### What was deliberately not ported
 

@@ -2,8 +2,8 @@
 // and what must be true afterwards. Whatever a script takes from the plugin's
 // text it takes from what OpenCode sent to the model, not from this checkout.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import type { Kind, Typed } from "./drive";
 import { agentMark, type Action, type AgentPlay, type Play, type Playing, type Script } from "./model-server";
 import { PATCH_MODEL, type Host } from "./setup";
@@ -28,7 +28,6 @@ export interface Known {
   /** What every problem of the case looks like while the fault is there. */
   because: RegExp;
 }
-const HELPERS = "Make the Lite creation helpers work in zsh, stop on bad input and need no yq";
 const WARNING = "Warn that OpenCode runs shell marks inside a Lite command's arguments";
 export const PLACE = "Install stride-opencode-lite where OpenCode looks for it and add only the files it uses";
 
@@ -963,40 +962,116 @@ const whole: Case = {
   ],
 };
 
-const helpers: Case = {
-  name: "/create-goal's helpers work in zsh, stop at an option they do not know and need no yq",
-  key: "hk-helpers",
-  typed: message("hk-helpers"),
-  play: ({ project, settings }) => ({
+/** A value as the creation skills tell the model to write it into a block. */
+const quoted = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+/** Runs a skill's block with these values in its places, each of which has to be in it once. */
+function* fills(text: string, marker: string, places: Record<string, string>): Generator<Action, string, string> {
+  let command = blockWith(text, marker);
+  for (const [place, value] of Object.entries(places)) {
+    if (command.split(place).length !== 2) throw new Error(`${place} is not in the block once`);
+    command = command.replace(place, () => value);
+  }
+  return yield { do: "shell", command };
+}
+
+/** A title that breaks a careless quoting, has two lines and is longer than a name may be. */
+const TITLE = `Bob's "néws"\nboard \`touch ran\` $(touch ran) ${"long ".repeat(30)}`;
+const NAME = `bob-s-news-board-touch-ran-touch-ran-${"long-".repeat(7)}lon`;
+const NEED = "The first need of 'Bob'.\n";
+
+/**
+ * Follows a creation skill from its arguments to its files, as a model would: a refusal of the first block ends it,
+ * and every value that a later call needs is taken from what an earlier one printed.
+ */
+const follows = (name: string, key: string, kind: "goal" | "task", args: { typed: string; words: string[] }): Case => ({
+  name,
+  key,
+  typed: { command: `create-${kind}`, args: `${args.typed} ${key}` },
+  play: ({ project }) => ({
+    agents: { [DECOMPOSER]: answers },
     *main() {
-      const text = yield* skill(CREATE_GOAL);
-      // A helper that the skill does not hold itself is in the folder that the installer adds.
-      const helper = (name: string) => {
-        const given = shellBlocks(text).some((block) => block.includes(`${name}() {`));
-        return blockWith(given ? text : readFileSync(join(settings, `lib/${name}.md`), "utf8"), `${name}() {`);
-      };
-      yield* writes(join(project, "helpers.sh"), helper("parse_args") + helper("load_requirements_dir"));
-      yield* writes(join(project, "needs/a.md"), "first need\n");
-      yield* writes(join(project, "needs/b.md"), "second need\n");
-      const read = blockWith(text, "parse_args");
-      const arguments_ = yield { do: "shell", command: `. ./helpers.sh\nset -- 'one two' --output-dir made-up/out\n${read}\necho "$PROMPT|$REQUIREMENTS_DIR|$OUTPUT_DIR|\${ZSH_VERSION:+zsh}"` };
-      if (!arguments_.includes("one two|docs/requirements|made-up/out|zsh")) throw new Error(`the arguments were not read in zsh: ${arguments_}`);
-      yield { do: "shell", command: `. ./helpers.sh\nset -- 'one two' --output-dirs made-up/out\n${read}\necho "it went on"` };
-      yield { do: "shell", command: `. ./helpers.sh\nload_requirements_dir needs > zsh.txt\nbash -c '. ./helpers.sh; load_requirements_dir needs' > bash.txt\ncat bash.txt; cmp zsh.txt bash.txt && echo "both the same"` };
+      yield* writes(join(project, "my needs/a.md"), NEED);
+      const text = yield* skill(kind === "goal" ? CREATE_GOAL : CREATE_TASK);
+      const read = yield* fills(text, "parse_args", { "<arguments>": [...args.words, key].map(quoted).join(" ") });
+      const output = /^OUTPUT_DIR=(.*)$/m.exec(read)?.[1];
+      const prompt = /^PROMPT='(.*)'$/m.exec(read)?.[1].replaceAll("'\\''", "'");
+      if (output === undefined || prompt === undefined) return "finished";
+      const needs = read.slice(read.indexOf("Requirements:\n"));
+      yield* dispatch(DECOMPOSER, key, `\n\nrequirements_text:\n${needs}\n\nmode: ${kind}`, `prompt: ${prompt}`);
+      const made = yield* fills(text, "slugify", { "<title>": quoted(TITLE), "<output dir>": output });
+      const path = /^(?:GOAL_DIR|TASK_PATH)=(.*)$/m.exec(made)?.[1].trim();
+      if (!path) throw new Error(`the second block gave no path: ${made}`);
+      yield* writes(join(project, kind === "goal" ? `${path}/goal.md` : path), `# ${TITLE}\n`);
+      if (kind === "goal") yield* writes(join(project, path, "task1.md"), TASK);
       return "finished";
     },
   }),
-  check({ playing: { steps } }) {
-    const [unknown, loaded] = steps.slice(-2).map(({ result }) => result);
-    const text = steps[0].result;
-    return [
-      ...(unknown.includes("it went on") ? ["an option that /create-goal does not know does not stop it"] : []),
-      ...(["first need", "second need"].every((need) => loaded.includes(need)) ? [] : [`the requirements were not read: ${loaded.slice(-300)}`]),
-      ...(loaded.includes("both the same") ? [] : ["the requirements are read differently in zsh"]),
-      ...(shellBlocks(text).some((block) => /\byq /.test(block)) ? ["/create-goal needs yq"] : []),
-    ];
+});
+/** Every file below a folder, or none when it is not there. */
+const filesIn = (folder: string) =>
+  existsSync(folder) ? readdirSync(folder, { recursive: true, withFileTypes: true }).filter((entry) => !entry.isDirectory()).map((entry) => relative(folder, join(entry.parentPath, entry.name))).sort() : [];
+const OPTIONS = { typed: `Add Bob's "board news" --output-dir="my out" --requirements-dir 'my needs'`, words: ["Add", "Bob's", "board news", "--output-dir=my out", "--requirements-dir", "my needs"] };
+
+/** What a run that wrote into `my out` must have left: these files, the whole request with the agent, and nothing that a value's text started. */
+const wrote = (shell: string, files: string[]): Case["check"] => ({ project, playing: { agents, steps } }) => [
+  ...differs("the files", files, filesIn(join(project, "my out"))),
+  ...(existsSync(join(project, "docs/implementation")) ? ["it wrote into the default folder too"] : []),
+  ...(existsSync(join(project, "ran")) ? ["a command in the title ran"] : []),
+  ...(agents[0]?.prompt.includes("prompt: Add Bob's board news ") && agents[0].prompt.includes(`=== a.md ===\n\n${NEED}`) ? [] : ["the prompt or the requirements did not reach the agent as they were written"]),
+  ...(steps.some(({ action, result }) => action.do === "shell" && result.trim() === shell) ? [] : [`the commands did not run in ${shell}`]),
+];
+/** The case, with a first step that shows which shell runs its commands. */
+const inShell = (shell: "bash" | "zsh", tested: Case, files: string[]): Case => ({
+  ...tested,
+  play: (context) => {
+    const { main, ...rest } = tested.play(context);
+    return {
+      ...rest,
+      *main(received, told) {
+        yield { do: "shell", command: 'echo "${ZSH_VERSION:+zsh}${BASH_VERSION:+bash}"' };
+        return yield* main(received, told);
+      },
+    };
   },
-  known: () => ({ task: HELPERS, because: /^(an option that \/create-goal does not know does not stop it|the requirements are read differently in zsh|\/create-goal needs yq)$/ }),
+  check: wrote(shell, files),
+});
+const finishes = (shell: "bash" | "zsh") =>
+  inShell(shell, follows(`in both versions /create-goal finishes under bash and under zsh with the same files (${shell})`, `hk-ends-${shell}`, "goal", OPTIONS), [`${NAME}/goal.md`, `${NAME}/task1.md`]);
+const finishesTask = inShell("zsh", follows("after a global install /create-task finishes in both versions with no permission question", "hk-ends-task", "task", OPTIONS), [`tasks/${NAME}.md`]);
+
+/** One line that is longer than OpenCode shows of an answer, and than `read` shows of a line. */
+const LONG = Array.from({ length: 20_000 }, (_, i) => `need-${i + 1}`).join(" ");
+const long: Case = {
+  name: "a long line of the requirements can be read to its end as the creation skills say, in both versions with no permission question",
+  key: "hk-long",
+  typed: { command: "create-task", args: "Add news --requirements-dir=long hk-long" },
+  play: ({ project }) => ({
+    *main() {
+      yield* writes(join(project, "long/a.md"), `First.\n${LONG}\nLast.\n`);
+      const text = yield* skill(CREATE_TASK);
+      for (const words of ["names the file that holds all of it", "When `read` cuts a long line, print that line of the same file in pieces with a shell command."]) {
+        if (!text.includes(words)) throw new Error(`the skill does not say: ${words}`);
+      }
+      const file = CUT.exec(yield* fills(text, "parse_args", { "<arguments>": "'Add' 'news' '--requirements-dir=long'" }))?.[1];
+      if (!file) throw new Error("OpenCode named no file with the whole output");
+      let line = "";
+      for (let from = 1; from <= LONG.length; from += 40_000) {
+        const piece = yield { do: "shell", command: `grep '^need-1 ' ${quoted(file)} | cut -c ${from}-${from + 39_999}` };
+        line += /need-|\d/.test(piece) ? piece.split("\n").find((part) => part.includes("need-")) ?? "" : "";
+      }
+      if (line !== LONG) throw new Error(`the line is not whole: ${firstDifference(LONG, line)}`);
+      return "finished";
+    },
+  }),
+};
+
+const refuses: Case = {
+  ...follows("a prompt with an unknown option writes nothing in both versions", "hk-unknown", "goal", { typed: "Add news --output made-up", words: ["Add", "news", "--output", "made-up"] }),
+  check: ({ project, playing: { agents, steps } }) => [
+    ...(steps.at(-1)!.result.includes("parse_args: unknown option: --output ") ? [] : ["it does not say which option it does not know"]),
+    ...differs("the agents that started", 0, agents.length),
+    ...differs("the files", [], [...filesIn(join(project, "docs")), ...filesIn(join(project, "made-up"))]),
+  ],
 };
 
 /** Where the plugin is installed. A global install has a server, and so a home, of its own: in a shared one it would hide a project install that does not work. */
@@ -1004,11 +1079,11 @@ export type Install = "project" | "global" | "elsewhere";
 
 /** The cases worked after an install, in this order. */
 export const casesOf = (install: Install): Case[] =>
-  ({ project: [...COMMANDS, mark, waiting, loads, unfinished, checked, goal, stopped("before_task", EXPLORER), stopped("after_task", REVIEWER), goalFails, patched, reviews, refusals, range, limits, hookFileKept, tools, beside("hk-beside", "for all projects"), ownInit, initWrites, starts, whole, creates, inOrder, breaks,
+  ({ project: [...COMMANDS, mark, waiting, loads, unfinished, checked, goal, stopped("before_task", EXPLORER), stopped("after_task", REVIEWER), goalFails, patched, reviews, refusals, range, limits, hookFileKept, tools, beside("hk-beside", "for all projects"), ownInit, initWrites, starts, whole, creates, finishes("bash"), refuses, long, inOrder, breaks,
     extras("hk-both", "with the exploratory testing and security review plugins installed, both versions start their agents from the workflow", [EXPLORING, SECURING]),
     extras("hk-secures", "with only the security review plugin installed, the workflow starts its agent and skips the exploratory step", [SECURING]),
     extras("hk-explores", "with only the exploratory testing plugin installed, the workflow starts its agent and skips the security step", [EXPLORING]),
-  ], global: [twice, beside("hk-within", "in the project"), helpers], elsewhere: [absent] })[install];
+  ], global: [twice, beside("hk-within", "in the project"), finishes("zsh"), finishesTask], elsewhere: [absent] })[install];
 
 /** What is wrong with a case: with its script, with a prompt it met, and what its own check finds. */
 export const problemsOf = (tested: Case, left: Left): string[] => {

@@ -53,12 +53,14 @@ Anything else is an error: print `"stride-opencode-lite-init: unknown argument: 
 
 Resolve the target path as exactly `./.stride_lite.md` relative to the current working directory. Do not canonicalize, do not follow symlinks to alternate locations.
 
+Every shell call is a new shell, so nothing that Step 1 found is there in this one. When it found `--force`, write `FORCE=1` as the first line; otherwise leave that line out.
+
 Collision-check pattern (mirrors `stride-lite/install.sh:54-67`), for the tool `bash`, in OpenCode 2 `shell`:
 
 ```bash
 TARGET=".stride_lite.md"
 
-if { [ -e "$TARGET" ] || [ -L "$TARGET" ]; } && [ "$FORCE" -ne 1 ]; then
+if { [ -e "$TARGET" ] || [ -L "$TARGET" ]; } && [ "${FORCE:-0}" != 1 ]; then
   echo "stride-opencode-lite-init: .stride_lite.md already exists in the current directory" >&2
   echo "Re-run with --force to overwrite." >&2
   exit 1
@@ -66,7 +68,7 @@ fi
 
 # If --force AND the target exists, remove it first (defensive — handles the rare
 # case where the existing entry is a directory rather than a file).
-if [ "$FORCE" -eq 1 ] && { [ -e "$TARGET" ] || [ -L "$TARGET" ]; }; then
+if [ "${FORCE:-0}" = 1 ] && { [ -e "$TARGET" ] || [ -L "$TARGET" ]; }; then
   rm -rf "$TARGET"
 fi
 ```
