@@ -87,10 +87,10 @@ command's output, and the README says so.
   not covered by a test rather than covered by a fabricated one. It is kept as
   defence for the never-blocks contract should the parser or executor ever gain
   a throwing path.
-- **Three ways to use the plugin have not been run:** an install from github.com itself
-  (the settings entry that names the repository was tried in both versions with a local
-  copy standing in for GitHub), `install.ps1` on Windows, and an OpenCode version other
-  than the two that `bun run test:host` uses.
+- **Two ways to use the plugin have not been run:** `install.ps1` on Windows, and an
+  OpenCode version other than the two that `bun run test:host` uses. That test does not
+  fetch the plugin from GitHub; both versions loaded it from there by hand after the
+  latest release.
 - **A patch that moves a file onto `.stride_lite.md`, and an agent's path that starts
   with `~` or with a name and a colon,** are refused in unit tests, not yet in the host
   test.
